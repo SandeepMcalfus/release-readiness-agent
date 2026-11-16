@@ -1,0 +1,32 @@
+# Example release-agent.yaml for a Spring service with Liquibase, Camunda BPMN, Avro,
+# Helm values per environment, ExternalSecrets in GCP Secret Manager and Kafka.
+version: 1
+project: order-service
+owners: [orders-team]
+
+environments:
+  - name: dev
+    gcp_project: acme-dev
+  - name: prod
+    gcp_project: acme-prod
+target_environments: [prod]
+
+migrations: liquibase
+workflows: bpmn
+schemas:
+  adapter: avro
+  compatibility: BACKWARD
+config: helm-values
+secrets:
+  adapter: gcp-secret-manager
+  project: "{gcp_project}"
+messaging:
+  adapter: kafka
+  topics: ["**/kafka.yaml"]
+
+rules:
+  low_traffic: [cutover]
+
+gating:
+  mode: warn
+  fail_on: high

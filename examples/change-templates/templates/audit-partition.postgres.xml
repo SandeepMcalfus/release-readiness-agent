@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+
+    <!-- {{ id }}: PostgreSQL declarative partitioning (copy + swap). Run in a low-traffic window. -->
+    <changeSet id="{{ id | lower }}-audit-partition-cutover" author="release-agent" labels="cutover" dbms="postgresql">
+        <comment>{{ id }}: partition {{ audit_table }} by month on {{ partition_column }}</comment>
+        <sql splitStatements="true">
+            CREATE TABLE {{ audit_table }}_p (LIKE {{ audit_table }} INCLUDING DEFAULTS) PARTITION BY RANGE ({{ partition_column }});
+            CREATE TABLE {{ audit_table }}_p_default PARTITION OF {{ audit_table }}_p DEFAULT;
+            INSERT INTO {{ audit_table }}_p SELECT * FROM {{ audit_table }};
+            ALTER TABLE {{ audit_table }} RENAME TO {{ audit_table }}_legacy;
+            ALTER TABLE {{ audit_table }}_p RENAME TO {{ audit_table }};
+        </sql>
+        <rollback>
+            <sql splitStatements="true">
+                ALTER TABLE {{ audit_table }} RENAME TO {{ audit_table }}_p;
+                ALTER TABLE {{ audit_table }}_legacy RENAME TO {{ audit_table }};
+                DROP TABLE {{ audit_table }}_p CASCADE;
+            </sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

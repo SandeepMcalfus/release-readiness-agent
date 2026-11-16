@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+
+    <!-- {{ id }}: Oracle online conversion to monthly INTERVAL partitioning (12.2+). -->
+    <changeSet id="{{ id | lower }}-audit-partition-cutover" author="release-agent" labels="cutover" dbms="oracle">
+        <comment>{{ id }}: partition {{ audit_table }} by month on {{ partition_column }}</comment>
+        <sql>
+            ALTER TABLE {{ audit_table }} MODIFY
+                PARTITION BY RANGE ({{ partition_column }})
+                INTERVAL (NUMTOYMINTERVAL(1, 'MONTH'))
+                (PARTITION p_initial VALUES LESS THAN (DATE '2020-01-01'))
+                ONLINE
+        </sql>
+        <!-- Oracle cannot un-partition in place; rollback is a manual, planned operation. -->
+        <rollback/>
+    </changeSet>
+</databaseChangeLog>

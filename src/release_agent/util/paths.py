@@ -1,0 +1,119 @@
+"""Glob matching with `**` support (repo-relative, POSIX separators)."""
+
+from __future__ import annotations
+
+import functools
+import re
+from collections.abc import Iterable
+
+
+def normalize(path: str) -> str:
+    p = path.replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p.lstrip("/")
+
+
+def _split_alternatives(body: str) -> list[str]:
+    """Split `a,b{c,d},e` on top-level commas only."""
+    parts, depth, cur = [], 0, []
+    for ch in body:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    parts.append("".join(cur))
+    return parts
+
+
+def _matching_brace(pat: str, i: int) -> int:
+    depth = 0
+    for j in range(i, len(pat)):
+        if pat[j] == "{":
+            depth += 1
+        elif pat[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return j
+    return -1
+
+
+def _translate(pat: str) -> str:
+    i, n = 0, len(pat)
+    out = []
+    while i < n:
+        c = pat[i]
+        if c == "*":
+            if i + 1 < n and pat[i + 1] == "*":
+                # '**' : any number of path segments
+                i += 2
+                if i < n and pat[i] == "/":
+                    i += 1
+                    out.append("(?:.*/)?")
+                else:
+                    out.append(".*")
+                continue
+            out.append("[^/]*")
+        elif c == "?":
+            out.append("[^/]")
+        elif c == "[":
+            j = pat.find("]", i + 1)
+            if j == -1:
+                out.append(re.escape(c))
+            else:
+                body = pat[i + 1 : j]
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                out.append(f"[{body}]")
+                i = j
+        elif c == "{":
+            j = _matching_brace(pat, i)
+            if j == -1:
+                out.append(re.escape(c))
+            else:
+                # alternatives may themselves contain wildcards / nested braces
+                alts = _split_alternatives(pat[i + 1 : j])
+                out.append("(?:" + "|".join(_translate(a) for a in alts) + ")")
+                i = j
+        else:
+            out.append(re.escape(c))
+        i += 1
+    return "".join(out)
+
+
+@functools.lru_cache(maxsize=2048)
+def _compile(pattern: str) -> re.Pattern[str]:
+    pat = normalize(pattern)
+    # A pattern with no slash matches the basename anywhere (gitignore-like convenience).
+    if "/" not in pat:
+        pat = "**/" + pat
+    return re.compile("^" + _translate(pat) + "$")
+
+
+def glob_match(pattern: str, path: str) -> bool:
+    return bool(_compile(pattern).match(normalize(path)))
+
+
+def match_any(patterns: Iterable[str], path: str) -> bool:
+    return any(glob_match(p, path) for p in patterns)
+
+
+def filter_paths(
+    paths: Iterable[str], include: Iterable[str], exclude: Iterable[str] = ()
+) -> list[str]:
+    inc = list(include)
+    exc = list(exclude)
+    out = []
+    for p in paths:
+        np = normalize(p)
+        if inc and not match_any(inc, np):
+            continue
+        if exc and match_any(exc, np):
+            continue
+        out.append(np)
+    return out

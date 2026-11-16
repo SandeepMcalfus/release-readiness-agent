@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+
+    <!-- {{ id }}: MySQL range partitioning. The primary key must include {{ partition_column }}.
+         ALTER ... PARTITION BY rebuilds the table: run in a low-traffic window. -->
+    <changeSet id="{{ id | lower }}-audit-partition-cutover" author="release-agent" labels="cutover" dbms="mysql,mariadb">
+        <comment>{{ id }}: partition {{ audit_table }} by month on {{ partition_column }}</comment>
+        <sql>
+            ALTER TABLE {{ audit_table }}
+                PARTITION BY RANGE COLUMNS({{ partition_column }}) (
+                    PARTITION p_max VALUES LESS THAN (MAXVALUE)
+                );
+        </sql>
+        <rollback>
+            <sql>ALTER TABLE {{ audit_table }} REMOVE PARTITIONING;</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

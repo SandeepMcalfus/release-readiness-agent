@@ -1,0 +1,47 @@
+name: Release Readiness Agent
+description: >-
+  Checks a release or pull request for deploy risks (DB migrations, workflows, schemas,
+  config keys, secrets, topic drift) and reports them as one readiness report.
+author: Calfus
+branding:
+  icon: shield
+  color: green
+
+inputs:
+  args:
+    description: >-
+      Arguments for `release-agent check`, e.g.
+      "--base origin/main --head HEAD --post-comment --write html=report.html"
+    required: false
+    default: ""
+  command:
+    description: "Sub-command to run: check (default), validate, list-checks, or change"
+    required: false
+    default: check
+
+outputs:
+  exit-code:
+    description: "0 = ready or warn mode, 1 = blocked by the gate, 2 = config error, 3 = runtime error"
+    value: ${{ steps.run.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install dependencies
+      shell: bash
+      run: python3 -m pip install --quiet --disable-pip-version-check "pyyaml>=6.0.1"
+
+    - name: Run release-agent
+      id: run
+      shell: bash
+      env:
+        PYTHONPATH: ${{ github.action_path }}
+        RA_COMMAND: ${{ inputs.command }}
+        RA_ARGS: ${{ inputs.args }}
+      run: |
+        set +e
+        # -P: do not put the checked-out repo on sys.path (it may have its own `src/` directory)
+        eval "python3 -P -m src.release_agent \"\$RA_COMMAND\" $RA_ARGS"
+        code=$?
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        exit $code

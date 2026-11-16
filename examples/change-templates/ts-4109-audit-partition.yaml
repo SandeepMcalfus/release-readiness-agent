@@ -1,0 +1,58 @@
+# TS-4109: partition the audit table in every service, tailored to each repo's database.
+#
+#   release-agent change plan  examples/change-templates/ts-4109-audit-partition.yaml
+#   release-agent change apply examples/change-templates/ts-4109-audit-partition.yaml --open-pr
+#
+# Per repo the agent detects `db` (postgres/mysql/mariadb/oracle/...), `liquibase_master`
+# and `liquibase_dir`, picks templates/audit-partition.<db>.xml, adds it to the master
+# changelog, flips the feature flag, runs check mode and opens one PR.
+id: TS-4109
+title: Partition audit tables by month
+description: |
+  Moves `{{ audit_table }}` to monthly range partitioning on `{{ partition_column }}`
+  so old audit data can be dropped per partition instead of with large DELETEs.
+
+  The changeset is labelled `cutover`: check mode flags it as needing a low-traffic window.
+
+branch: "release-agent/{{ id | kebab }}-audit-partition"
+commit_message: "{{ id }}: partition {{ audit_table }} by month ({{ db }})"
+
+pr:
+  title: "{{ id }}: Partition {{ audit_table }} by month"
+  body: |
+    {{ description }}
+
+    Database detected for **{{ repo_name }}**: `{{ db }}`.
+  labels: [release-agent, TS-4109]
+  draft: false
+
+variables:
+  audit_table: audit_log
+  partition_column: created_at
+
+targets:
+  - repo: git@github.com:acme/orders-service.git
+  - repo: git@github.com:acme/payments-service.git
+    vars: {audit_table: payment_audit}
+  - repo: git@github.com:acme/ledger-service.git
+    base_branch: develop
+  # ... or keep the list in a file:  targets_file: repos.txt
+
+on_risk: open_draft     # the cutover changeset is HIGH risk -> PRs open as drafts with the report
+
+steps:
+  - name: changeset for this repo's database
+    action: create_file
+    path: "{{ liquibase_dir }}/{{ id | lower }}-audit-partition.xml"
+    # templates/audit-partition.<db>.xml; an unsupported db fails this repo with a clear message
+    content_file: "templates/audit-partition.{{ db }}.xml"
+
+  - name: register changeset in the master changelog
+    action: liquibase_include
+    file: "{{ liquibase_dir }}/{{ id | lower }}-audit-partition.xml"
+
+  - name: enable partition-aware purge job
+    action: yaml_set
+    file: src/main/resources/application.yml
+    key: audit.partitioning.enabled
+    value: true

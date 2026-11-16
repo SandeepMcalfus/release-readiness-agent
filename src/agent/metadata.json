@@ -1,0 +1,107 @@
+{
+    "name": "release-readiness-agent",
+    "version": "1.0.0",
+    "description": "Release Readiness Agent: checks every release for deploy risks (DB migrations, workflows, schemas, config keys, secrets, topic drift) and rolls one change out across many repos as risk-checked PRs.",
+    "config": {
+        "triggers": [
+            {
+                "name": "mode",
+                "type": "dropdown",
+                "required": true,
+                "default": "check",
+                "options": ["check", "change_plan", "change_apply", "init", "validate"],
+                "description": "check = release risk report (read-only); change_plan = dry run of a cross-repo change; change_apply = branch, apply, risk-check, optionally push/open PRs; init = propose release-agent.yaml; validate = validate a config.",
+                "friendly_name": "Mode"
+            },
+            {
+                "name": "repo",
+                "type": "str",
+                "required": false,
+                "description": "Repository to check: a local path on the worker or a git URL (cloned with full history).",
+                "friendly_name": "Repository"
+            },
+            {
+                "name": "base",
+                "type": "str",
+                "required": false,
+                "description": "Baseline git ref (e.g. v1.4.0 or origin/main). Default: merge-base with the default branch.",
+                "friendly_name": "Base ref"
+            },
+            {
+                "name": "head",
+                "type": "str",
+                "required": false,
+                "description": "Git ref to check (branch, tag or SHA). Default: working tree / HEAD.",
+                "friendly_name": "Head ref"
+            },
+            {
+                "name": "release",
+                "type": "str",
+                "required": false,
+                "description": "Release tag. Compares it against the previous tag.",
+                "friendly_name": "Release tag"
+            },
+            {
+                "name": "environments",
+                "type": "str",
+                "required": false,
+                "description": "Comma-separated target environments (default: target_environments from the config).",
+                "friendly_name": "Target environments"
+            },
+            {
+                "name": "config",
+                "type": "textarea",
+                "required": false,
+                "description": "release-agent.yaml content. Leave empty to use the file in the repository.",
+                "friendly_name": "Config (release-agent.yaml)"
+            },
+            {
+                "name": "template",
+                "type": "textarea",
+                "required": false,
+                "description": "Change mode: change template YAML, or a path to one on the worker.",
+                "friendly_name": "Change template"
+            },
+            {
+                "name": "targets",
+                "type": "str",
+                "required": false,
+                "description": "Change mode: only these targets (comma-separated names). Default: all targets in the template.",
+                "friendly_name": "Only targets"
+            },
+            {
+                "name": "offline",
+                "type": "boolean",
+                "required": false,
+                "default": false,
+                "description": "Do not contact external systems (secret stores). Secret checks report as unverified.",
+                "friendly_name": "Offline"
+            },
+            {
+                "name": "push",
+                "type": "boolean",
+                "required": false,
+                "default": false,
+                "description": "Change apply: push branches to origin.",
+                "friendly_name": "Push branches"
+            },
+            {
+                "name": "open_pr",
+                "type": "boolean",
+                "required": false,
+                "default": false,
+                "description": "Change apply: open (or update) one PR per repo. Implies push.",
+                "friendly_name": "Open PRs"
+            },
+            {
+                "name": "format",
+                "type": "dropdown",
+                "required": false,
+                "default": "markdown",
+                "options": ["markdown", "html", "text", "sarif"],
+                "description": "Rendered report format returned alongside the JSON report.",
+                "friendly_name": "Report format"
+            }
+        ]
+    }
+}

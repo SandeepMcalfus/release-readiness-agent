@@ -1,0 +1,6 @@
+{
+    "name": "release-readiness-agent-tools",
+    "version": "1.0.0",
+    "description": "Tool activities for the Release Readiness Agent: release_check, change_plan, change_apply, detect_stack, validate_config.",
+    "config": {}
+}
