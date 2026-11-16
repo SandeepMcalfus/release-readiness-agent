@@ -880,3 +880,28 @@ def test_engine_runs_migrations_check(tmp_path):
     report = run_checks(cfg, ws, RunOptions(parallel=1))
     assert report.gate.blocked
     assert report.counts()["HIGH"] == 1
+
+
+# --- regression: Oracle table-level MODIFY clauses are not column type changes ---------------
+
+
+def test_oracle_modify_partition_by_is_repartition_not_type_change():
+    from src.release_agent.checks.migrations.sql import analyze_sql
+
+    sql = ("ALTER TABLE audit_log MODIFY PARTITION BY RANGE (created_at) "
+           "INTERVAL (NUMTOYMINTERVAL(1,'MONTH')) (PARTITION p0 VALUES LESS THAN (DATE '2020-01-01'))")
+    risks = analyze_sql(sql, dialect="oracle")
+    assert [r.rule for r in risks] == ["locking-ddl"]
+    assert risks[0].severity.name == "MEDIUM" and "Repartitions audit_log" in risks[0].message
+    online = analyze_sql(sql + " ONLINE", dialect="oracle")
+    assert online[0].severity.name == "LOW"
+
+
+def test_oracle_modify_storage_clauses_ignored_but_column_modify_flagged():
+    from src.release_agent.checks.migrations.sql import analyze_sql
+
+    for clause in ("MODIFY PARTITION p1 UNUSABLE LOCAL INDEXES", "MODIFY LOB (doc) (CACHE)",
+                   "MODIFY DEFAULT ATTRIBUTES TABLESPACE t2", "MODIFY CONSTRAINT fk_a ENABLE NOVALIDATE"):
+        assert analyze_sql(f"ALTER TABLE t {clause}", dialect="oracle") == [], clause
+    col = analyze_sql("ALTER TABLE t MODIFY amount NUMBER(14,2)", dialect="oracle")
+    assert [r.rule for r in col] == ["schema-change"]

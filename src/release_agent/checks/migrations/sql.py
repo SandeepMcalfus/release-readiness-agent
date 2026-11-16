@@ -456,6 +456,22 @@ def _alter_table_risks(m: str, dialect: str | None) -> list[SqlRisk]:
                 )
             else:
                 out.append(_type_change(table, parts[0] if parts else "?"))
+        elif re.match(r"^MODIFY\s+PARTITION\s+BY\b", a, re.I):
+            # Oracle 12.2+: convert a table to partitioned. Rewrites all data.
+            online = bool(re.search(r"\bONLINE\b", a, re.I))
+            out.append(
+                _risk(
+                    "locking-ddl",
+                    Severity.LOW if online else Severity.MEDIUM,
+                    f"MODIFY PARTITION BY on {table}",
+                    f"Repartitions {table} (rewrites the whole table"
+                    + (", online)" if online else "; blocks DML without ONLINE)"),
+                    "Run in a low-traffic window; prefer the ONLINE clause",
+                )
+            )
+        elif re.match(r"^MODIFY\s+(SUB)?PARTITION\b|^MODIFY\s+(LOB|DEFAULT\s+ATTRIBUTES|CONSTRAINT|"
+                      r"NESTED\s+TABLE|VARRAY)\b", a, re.I):
+            pass  # table-level storage/constraint clause, not a column type change
         elif re.match(r"^MODIFY\b", a):
             col = re.sub(r"^MODIFY\s+(COLUMN\s+)?\(?", "", a).split(" ")[0]
             out.append(_type_change(table, col))
