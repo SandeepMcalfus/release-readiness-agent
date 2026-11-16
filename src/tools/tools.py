@@ -14,7 +14,10 @@ from typing import Any
 
 from aetherion_sdk import tool
 
-from ..release_agent import service
+try:  # imported as `src.tools.tools` (package install, tests)
+    from ..release_agent import service
+except ImportError:  # imported as top-level `tools.tools` by the Aetherion runtime (src/ on sys.path)
+    from release_agent import service
 
 
 @tool()
