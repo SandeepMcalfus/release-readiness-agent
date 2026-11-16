@@ -51,4 +51,4 @@ Thumbs.db
 
 # Release agent working dirs
 .release-agent/
-release-readiness.*
+/release-readiness.*

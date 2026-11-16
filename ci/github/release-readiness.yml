@@ -1,0 +1,75 @@
+# Copy to .github/workflows/release-readiness.yml in a service repository.
+# Runs CHECK mode on every PR and on release tags; posts/updates one PR comment,
+# uploads SARIF to code scanning and writes the job summary.
+name: Release readiness
+
+on:
+  pull_request:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Release tag to check (compares against the previous tag)"
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: write      # PR comment
+  security-events: write    # SARIF upload
+  id-token: write           # Workload Identity Federation for read-only GCP Secret Manager access
+
+jobs:
+  readiness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # full history: the agent diffs base..head
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Optional: read-only access to Secret Manager (roles/secretmanager.viewer is enough;
+      # the agent only reads metadata unless verify_properties is enabled).
+      - uses: google-github-actions/auth@v2
+        if: ${{ vars.GCP_WIF_PROVIDER != '' }}
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_READONLY_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+        if: ${{ vars.GCP_WIF_PROVIDER != '' }}
+
+      - name: Install Release Readiness Agent
+        run: pip install "release-readiness-agent @ git+https://github.com/YOUR-ORG/release-readiness-agent.git"
+
+      - name: Check (PR)
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          release-agent check \
+            --base "origin/${{ github.base_ref }}" --head HEAD \
+            --format text --write sarif=release-readiness.sarif \
+            --post-comment
+
+      - name: Check (release)
+        if: github.event_name != 'pull_request'
+        run: |
+          release-agent check \
+            --release "${{ inputs.release || github.ref_name }}" \
+            --format text --write sarif=release-readiness.sarif --write html=release-readiness.html
+
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always() && hashFiles('release-readiness.sarif') != ''
+        with:
+          sarif_file: release-readiness.sarif
+          category: release-readiness
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-readiness-report
+          path: release-readiness.*
+          if-no-files-found: ignore
