@@ -29,7 +29,10 @@ runs:
   steps:
     - name: Install dependencies
       shell: bash
-      run: python3 -m pip install --quiet --disable-pip-version-check "pyyaml>=6.0.1"
+      # PyYAML is the only dependency; skip pip entirely when the runner already has it.
+      run: |
+        python3 -c "import yaml" 2>/dev/null \
+          || python3 -m pip install --quiet --disable-pip-version-check "pyyaml>=6.0.1"
 
     - name: Run release-agent
       id: run

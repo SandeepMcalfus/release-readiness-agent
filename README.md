@@ -125,15 +125,25 @@ password), `AZURE_DEVOPS_TOKEN`. They are never logged.
   [`ci/github/release-readiness.yml`](ci/github/release-readiness.yml).
 
   ```yaml
+  on:
+    pull_request:
+      paths-ignore: ["**/*.md", "docs/**"]   # drop this if the check is required in branch protection
+  concurrency:                              # a new push cancels the run on the old commit
+    group: release-readiness-${{ github.event.pull_request.number || github.ref }}
+    cancel-in-progress: true
+  # ...
   - uses: actions/checkout@v4
-    with: {fetch-depth: 0}
+    with: {fetch-depth: 2}                  # PR merge commit + its parents is all the agent needs
   - uses: actions/setup-python@v5
     with: {python-version: "3.12"}
   - uses: SandeepMcalfus/release-readiness-agent@main
     env: {GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"}
     with:
-      args: --base origin/${{ github.base_ref }} --head HEAD --post-comment
+      args: --base HEAD^1 --head HEAD --post-comment
   ```
+
+  Release checks (`--release <tag>`) compare against the previous tag, so they need
+  `fetch-depth: 0`.
 - GitLab CI: [`ci/gitlab/release-readiness.gitlab-ci.yml`](ci/gitlab/release-readiness.gitlab-ci.yml).
 
 ## Running on Aetherion

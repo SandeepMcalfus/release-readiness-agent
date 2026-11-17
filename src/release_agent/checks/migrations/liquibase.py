@@ -14,7 +14,7 @@ import yaml
 
 from ...models import Finding, Severity
 from ...util import xmlutil
-from ...util.paths import filter_paths, normalize
+from ...util.paths import filter_paths, match_any, normalize
 from ...util.text import find_line
 from ...util.yamlutil import load_one
 from ..base import Adapter, CheckContext, Opt
@@ -718,13 +718,15 @@ class _Collector:
         return self.model
 
     def _resolve_sql_files(self) -> None:
+        """Resolve files changesets read; their content is part of the changeset checksum."""
         for cf in self.model.files.values():
             for cs in cf.changesets:
                 extra = []
                 for ch in cs.changes:
-                    if ch.type != "sqlFile":
+                    attr = _FILE_ATTR.get(ch.type)
+                    if attr is None:
                         continue
-                    ref = ch.attrs.get("path")
+                    ref = ch.attrs.get(attr)
                     if not ref:
                         continue
                     target = resolve_file(
@@ -735,12 +737,23 @@ class _Collector:
                     )
                     if target:
                         content = self.snap.read_text(target) or ""
-                        ch.sql = content
+                        if ch.type in _SQL_FILE_TYPES:
+                            ch.sql = content
                         ch.attrs["_resolved"] = target
                         extra.append(_ws(content))
                     else:
                         ch.attrs["_missing"] = "true"
                 cs.extra_canonical = "\n".join(extra)
+
+
+# Change types that read a file, and the attribute naming it.
+_FILE_ATTR = {
+    "sqlFile": "path",
+    "createProcedure": "path",
+    "loadData": "file",
+    "loadUpdateData": "file",
+}
+_SQL_FILE_TYPES = ("sqlFile", "createProcedure")
 
 
 # --------------------------------------------------------------------------- dbms
@@ -981,17 +994,18 @@ def change_risks(cs: LBChangeSet, dialect: str | None) -> list[SqlRisk]:
                     f"{t} cannot be analysed statically",
                     "Review what it does before deploying",
                 )
-        elif t == "sqlFile" and ch.attrs.get("_missing"):
+        if t in _FILE_ATTR and ch.attrs.get("_missing"):
+            ref = a.get(_FILE_ATTR[t])
             add(
                 "opaque-change",
                 Severity.MEDIUM,
-                f"sqlFile {a.get('path')}",
-                f"sqlFile {a.get('path')} not found in the repository",
+                f"{t} {ref}",
+                f"{t} {ref} not found in the repository",
                 "Fix the path; Liquibase will fail at startup",
             )
         if ch.sql:
             sql_risks = analyze_sql(ch.sql, dialect=dialect, base_line=ch.line or line or 1)
-            if ch.type == "sqlFile":  # lines refer to another file; point at the changeset
+            if ch.type in _SQL_FILE_TYPES:  # lines refer to another file; point at the changeset
                 for r in sql_risks:
                     r.line = line
             out.extend(sql_risks)
@@ -1013,6 +1027,22 @@ def _as_list(v: Any) -> list[str]:
     return [v] if isinstance(v, str) else list(v)
 
 
+# Extensions of files Liquibase reads: changelogs (xml/yaml/json/sql) and files changesets
+# reference (sqlFile, createProcedure path, loadData/loadUpdateData csv).
+_CHANGELOG_RELATED_EXTS = (
+    ".xml", ".yaml", ".yml", ".json", ".sql", ".ddl", ".csv", ".tsv",
+    ".pls", ".pkb", ".pks", ".prc", ".fnc", ".trg", ".vw", ".plsql", ".psql",
+)
+
+
+def _may_affect_changelogs(changes, include: list[str]) -> bool:  # noqa: ANN001
+    for c in changes:
+        for p in (c.path, c.old_path):
+            if p and (p.lower().endswith(_CHANGELOG_RELATED_EXTS) or match_any(include, p)):
+                return True
+    return False
+
+
 class LiquibaseAdapter(Adapter):
     OPTIONS = {
         "paths": Opt(list, DEFAULT_PATHS, "Globs of changelog files", item_type=str),
@@ -1031,6 +1061,13 @@ class LiquibaseAdapter(Adapter):
         exclude = [*o["exclude"], *ctx.exclude]
         masters_opt = _as_list(o.get("master_changelog"))
         full = ws.changes.full_scan
+
+        # Fast path: nothing changed that could be a changelog or a file a changeset reads
+        # (sqlFile, loadData csv, ...). Avoids parsing every changelog for code-only PRs.
+        if not full and not _may_affect_changelogs(ws.changes.files, include):
+            ctx.skipped = True
+            ctx.summary = "No migration changes"
+            return []
 
         head_collector = _Collector(ws.head, include, exclude, masters_opt)
         head = head_collector.build(track_missing=True)

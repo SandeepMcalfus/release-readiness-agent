@@ -5,6 +5,9 @@ name: Release readiness
 
 on:
   pull_request:
+    # Docs-only PRs cannot carry deploy risk. NOTE: if you make this check *required* in
+    # branch protection, remove paths-ignore (a skipped required check stays "pending").
+    paths-ignore: ["**/*.md", "docs/**"]
   push:
     tags: ["v*"]
   workflow_dispatch:
@@ -12,6 +15,11 @@ on:
       release:
         description: "Release tag to check (compares against the previous tag)"
         required: false
+
+# A new push to the same PR cancels the run still checking the old commit.
+concurrency:
+  group: release-readiness-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -25,7 +33,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0          # full history: the agent diffs base..head
+          # PRs: GitHub checks out the merge commit; depth 2 holds both parents, so HEAD^1 is the
+          # target branch and HEAD the merged PR. Releases need full history + tags.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
 
       - uses: actions/setup-python@v5
         with:
@@ -41,24 +51,23 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
         if: ${{ vars.GCP_WIF_PROVIDER != '' }}
 
-      - name: Install Release Readiness Agent
-        run: pip install "release-readiness-agent @ git+https://github.com/YOUR-ORG/release-readiness-agent.git"
-
+      # The agent runs straight from the action checkout (no package build/install).
       - name: Check (PR)
         if: github.event_name == 'pull_request'
+        uses: YOUR-ORG/release-readiness-agent@main
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          release-agent check \
-            --base "origin/${{ github.base_ref }}" --head HEAD \
-            --format text --write sarif=release-readiness.sarif \
-            --post-comment
+        with:
+          args: >-
+            --base HEAD^1 --head HEAD
+            --format text --write sarif=release-readiness.sarif --post-comment
 
       - name: Check (release)
         if: github.event_name != 'pull_request'
-        run: |
-          release-agent check \
-            --release "${{ inputs.release || github.ref_name }}" \
+        uses: YOUR-ORG/release-readiness-agent@main
+        with:
+          args: >-
+            --release "${{ inputs.release || github.ref_name }}"
             --format text --write sarif=release-readiness.sarif --write html=release-readiness.html
 
       - uses: github/codeql-action/upload-sarif@v3

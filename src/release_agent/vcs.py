@@ -8,6 +8,8 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import threading
+import weakref
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -41,6 +43,15 @@ class GitRepo:
         if shutil.which("git") is None:
             raise GitError("git executable not found on PATH")
 
+    @staticmethod
+    def _env(env: dict[str, str] | None = None) -> dict[str, str]:
+        full_env = dict(os.environ)
+        full_env.setdefault("GIT_TERMINAL_PROMPT", "0")
+        full_env["LC_ALL"] = "C"
+        if env:
+            full_env.update(env)
+        return full_env
+
     def run(
         self,
         *args: str,
@@ -49,11 +60,7 @@ class GitRepo:
         env: dict[str, str] | None = None,
         timeout: float = 300,
     ) -> subprocess.CompletedProcess[bytes]:
-        full_env = dict(os.environ)
-        full_env.setdefault("GIT_TERMINAL_PROMPT", "0")
-        full_env["LC_ALL"] = "C"
-        if env:
-            full_env.update(env)
+        full_env = self._env(env)
         try:
             proc = subprocess.run(
                 ["git", "-c", "core.quotepath=off", *args],
@@ -173,7 +180,11 @@ class Snapshot:
         return normalize(path) in self._fileset()
 
     def glob(self, include: Iterable[str], exclude: Iterable[str] = ()) -> list[str]:
-        return filter_paths(self.list_files(), include, [*DEFAULT_EXCLUDES, *exclude])
+        key = (tuple(include), tuple(exclude))
+        cache = self.__dict__.setdefault("_glob_cache", {})
+        if key not in cache:
+            cache[key] = filter_paths(self.list_files(), key[0], [*DEFAULT_EXCLUDES, *key[1]])
+        return list(cache[key])
 
     def _fileset(self) -> set[str]:
         cache = getattr(self, "_fs_cache", None)
@@ -238,6 +249,72 @@ class DirectorySnapshot(Snapshot):
         return p.read_bytes()
 
 
+class _BlobReader:
+    """One long-running `git cat-file --batch` process shared by all reads of a repository.
+
+    Starting a git process per file dominates the run time on large diffs; the batch protocol
+    serves any number of blobs over one pipe. Thread-safe (checks run in parallel).
+    """
+
+    def __init__(self, git: GitRepo):
+        self.git = git
+        self.lock = threading.Lock()
+        self.proc: subprocess.Popen[bytes] | None = None
+        self.broken = False
+
+    def _start(self) -> subprocess.Popen[bytes]:
+        proc = subprocess.Popen(
+            ["git", "-c", "core.quotepath=off", "cat-file", "--batch"],
+            cwd=self.git.root,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=self.git._env(),
+        )
+        weakref.finalize(self, _BlobReader._stop, proc)
+        return proc
+
+    @staticmethod
+    def _stop(proc: subprocess.Popen[bytes]) -> None:
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+            proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001
+            proc.kill()
+
+    def read(self, object_id: str) -> bytes | None:
+        """Blob content, or None if it does not exist. Raises OSError/ValueError on a broken pipe."""
+        with self.lock:
+            if self.proc is None or self.proc.poll() is not None:
+                self.proc = self._start()
+            assert self.proc.stdin and self.proc.stdout
+            self.proc.stdin.write(object_id.encode() + b"\n")
+            self.proc.stdin.flush()
+            header = self.proc.stdout.readline()
+            if not header:
+                raise OSError("git cat-file --batch exited")
+            parts = header.split()
+            if len(parts) == 2 and parts[1] in (b"missing", b"ambiguous"):
+                return None
+            if len(parts) != 3:
+                raise ValueError(f"unexpected cat-file header {header!r}")
+            size = int(parts[2])
+            data = self.proc.stdout.read(size)
+            self.proc.stdout.read(1)  # trailing newline
+            if len(data) != size:
+                raise OSError("short read from git cat-file --batch")
+            return data if parts[1] == b"blob" else None
+
+
+def _blob_reader(git: GitRepo) -> _BlobReader:
+    reader = getattr(git, "_blob_reader", None)
+    if reader is None:
+        reader = _BlobReader(git)
+        git._blob_reader = reader  # type: ignore[attr-defined]
+    return reader
+
+
 class GitRefSnapshot(Snapshot):
     def __init__(self, git: GitRepo, ref: str):
         self.git = git
@@ -245,29 +322,45 @@ class GitRefSnapshot(Snapshot):
         self.sha = git.resolve(ref)
         self.label = ref
         self._files: list[str] | None = None
+        self._blobs: dict[str, tuple[str, int]] = {}  # path -> (object id, size)
         self._cache: dict[str, bytes | None] = {}
 
     def list_files(self) -> list[str]:
         if self._files is None:
-            out = self.git.run("ls-tree", "-r", "-z", "--name-only", self.sha).stdout
-            self._files = sorted(
-                normalize(p.decode("utf-8", "replace")) for p in out.split(b"\x00") if p
-            )
+            # -l adds object id and size, so reads need no extra git call per file
+            out = self.git.run("ls-tree", "-r", "-z", "-l", self.sha).stdout
+            files: list[str] = []
+            for entry in out.split(b"\x00"):
+                if not entry or b"\t" not in entry:
+                    continue
+                meta, raw_path = entry.split(b"\t", 1)
+                path = normalize(raw_path.decode("utf-8", "replace"))
+                files.append(path)
+                fields = meta.split()
+                if len(fields) == 4 and fields[1] == b"blob" and fields[3].isdigit():
+                    self._blobs[path] = (fields[2].decode(), int(fields[3]))
+            self._files = sorted(files)
         return self._files
 
     def read_bytes(self, path: str) -> bytes | None:
         path = normalize(path)
         if path in self._cache:
             return self._cache[path]
-        if not self.exists(path):
+        self.list_files()
+        blob = self._blobs.get(path)
+        if blob is None or blob[1] > MAX_FILE_BYTES:  # absent, submodule, or too large
             self._cache[path] = None
             return None
-        proc = self.git.run("cat-file", "-s", f"{self.sha}:{path}", check=False)
-        if proc.returncode != 0 or int(proc.stdout.strip() or 0) > MAX_FILE_BYTES:
-            self._cache[path] = None
-            return None
-        proc = self.git.run("cat-file", "blob", f"{self.sha}:{path}", check=False)
-        data = proc.stdout if proc.returncode == 0 else None
+        data: bytes | None
+        reader = _blob_reader(self.git)
+        try:
+            if reader.broken:
+                raise OSError("batch reader disabled")
+            data = reader.read(blob[0])
+        except (OSError, ValueError):
+            reader.broken = True  # fall back to one git call per file from now on
+            proc = self.git.run("cat-file", "blob", blob[0], check=False)
+            data = proc.stdout if proc.returncode == 0 else None
         self._cache[path] = data
         return data
 

@@ -3,6 +3,7 @@
 release-readiness:
   stage: test
   image: python:3.12-slim
+  interruptible: true                    # a newer pipeline on the same MR cancels this one
   variables:
     GIT_DEPTH: "0"                       # full history
   before_script:

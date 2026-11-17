@@ -99,21 +99,30 @@ def glob_match(pattern: str, path: str) -> bool:
     return bool(_compile(pattern).match(normalize(path)))
 
 
+@functools.lru_cache(maxsize=512)
+def _compile_any(patterns: tuple[str, ...]) -> re.Pattern[str] | None:
+    """One regex matching any of the patterns (None for an empty list)."""
+    if not patterns:
+        return None
+    return re.compile("|".join(f"(?:{_compile(p).pattern})" for p in patterns))
+
+
 def match_any(patterns: Iterable[str], path: str) -> bool:
-    return any(glob_match(p, path) for p in patterns)
+    rx = _compile_any(tuple(patterns))
+    return bool(rx and rx.match(normalize(path)))
 
 
 def filter_paths(
     paths: Iterable[str], include: Iterable[str], exclude: Iterable[str] = ()
 ) -> list[str]:
-    inc = list(include)
-    exc = list(exclude)
+    inc = _compile_any(tuple(include))
+    exc = _compile_any(tuple(exclude))
     out = []
     for p in paths:
         np = normalize(p)
-        if inc and not match_any(inc, np):
+        if inc is not None and not inc.match(np):
             continue
-        if exc and match_any(exc, np):
+        if exc is not None and exc.match(np):
             continue
         out.append(np)
     return out
