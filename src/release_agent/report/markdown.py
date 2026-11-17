@@ -16,14 +16,25 @@ _BADGE = {
 
 
 def _esc(s: str | None) -> str:
+    """Plain text for a markdown table cell / line. HTML-escaped: GitHub would otherwise
+    swallow tag-like words such as `<rollback>` or `List<String>`."""
     if not s:
         return ""
     return (
-        s.replace("|", "\\|")
+        s.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("|", "\\|")
         .replace("\r", "")
         .replace("\n", "<br>")
-        .replace("<!--", "&lt;!--")
     )
+
+
+def _code(s: str | None) -> str:
+    """Text inside a `code span`: shown literally by markdown, so no HTML entities."""
+    if not s:
+        return ""
+    return s.replace("`", "'").replace("|", "\\|").replace("\r", "").replace("\n", " ")
 
 
 def render_markdown(report: Report, *, marker: bool = True, include_info: bool = False,
@@ -39,7 +50,7 @@ def render_markdown(report: Report, *, marker: bool = True, include_info: bool =
         verdict = f"⚠️ **Warning**: findings at or above {g.fail_on.name} (not blocking, mode=warn)"
     else:
         verdict = "✅ **Ready**: nothing at or above " + g.fail_on.name
-    out.append(f"## Release readiness report: `{_esc(report.project)}`")
+    out.append(f"## Release readiness report: `{_code(report.project)}`")
     out.append("")
     out.append(
         f"**{c['HIGH']} HIGH** · **{c['MEDIUM']} MEDIUM** · {c['LOW']} LOW · **{c['OK']} OK**"
@@ -48,7 +59,7 @@ def render_markdown(report: Report, *, marker: bool = True, include_info: bool =
     )
     out.append("")
     out.append(
-        f"<sub>Range `{_esc(report.base or 'no baseline')}` → `{_esc(report.head or 'working tree')}` · "
+        f"<sub>Range `{_code(report.base or 'no baseline')}` → `{_code(report.head or 'working tree')}` · "
         f"{report.changed_files} changed files · environments: {_esc(', '.join(report.environments) or '-')}</sub>"
     )
     out.append("")
@@ -65,7 +76,7 @@ def render_markdown(report: Report, *, marker: bool = True, include_info: bool =
                 continue
             finding = _esc(row.title)
             if row.subject and row.subject not in row.title:
-                finding += f" `{_esc(row.subject)}`"
+                finding += f" `{_code(row.subject)}`"
             if row.environment:
                 finding += f" _({_esc(row.environment)})_"
             if row.location():
@@ -100,7 +111,7 @@ def render_markdown(report: Report, *, marker: bool = True, include_info: bool =
         out.append("")
         for f in waived:
             out.append(f"- [{f.severity.name}] {_esc(f.display_check)}: {_esc(f.title)}"
-                       f"{' `' + _esc(f.subject) + '`' if f.subject else ''}: {_esc(f.waiver_reason)}")
+                       f"{' `' + _code(f.subject) + '`' if f.subject else ''}: {_esc(f.waiver_reason)}")
         out.append("")
         out.append("</details>")
 
@@ -111,7 +122,7 @@ def render_markdown(report: Report, *, marker: bool = True, include_info: bool =
         out.append("<details><summary>Notes</summary>")
         out.append("")
         for r in errors:
-            out.append(f"- ❗ {_esc(r.title)} could not complete: `{_esc(r.error)}`")
+            out.append(f"- ❗ {_esc(r.title)} could not complete: `{_code(r.error)}`")
         for x in notes:
             out.append(f"- {_esc(x)}")
         out.append("")

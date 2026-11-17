@@ -406,6 +406,16 @@ def test_html_escapes_untrusted_content(tmp_path):
     assert "<!--" not in md.split("\n", 1)[1]  # only our marker may open an HTML comment
 
 
+def test_markdown_shows_tag_like_words(tmp_path):
+    """GitHub drops unknown HTML tags: '<rollback>' must arrive escaped, code spans literal."""
+    cfg = parse_config({"project": "svc", "demo": {"emit": ["low:Add a <rollback> block & List<String> fix"]}})
+    report = run_checks(cfg, _ws(tmp_path))
+    md = render(report, "markdown")
+    assert "Add a &lt;rollback&gt; block &amp; List&lt;String&gt; fix" in md
+    assert "<rollback>" not in md
+    assert "## Release readiness report: `svc`" in md
+
+
 def test_all_builtin_checks_load():
     """Load failures are isolated at runtime, but a shipped check must never fail to import."""
     from src.release_agent.checks import LOAD_ERRORS

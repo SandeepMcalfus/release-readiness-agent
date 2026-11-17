@@ -127,7 +127,7 @@ class ChangeSummary:
         lines = [f"## Change {self.template_id}: {self.title}", "",
                  f"Mode: **{self.mode}** · " + " · ".join(f"{k}: {v}" for k, v in sorted(self.counts().items()))]
         if self.error:
-            lines += ["", f"**Error:** {self.error}"]
+            lines += ["", f"**Error:** {_md_text(self.error)}"]
             return "\n".join(lines) + "\n"
         lines += ["", "| Repo | Status | Risk (H/M/L) | Branch | PR | Notes |",
                   "|---|---|---|---|---|---|"]
@@ -135,7 +135,7 @@ class ChangeSummary:
             risk = (f"{r.risk.get('HIGH', 0)}/{r.risk.get('MEDIUM', 0)}/{r.risk.get('LOW', 0)}"
                     if r.risk else "–")
             note = r.message or "; ".join(r.notes[:2])
-            note = note.replace("|", "\\|").replace("\n", " ")[:200]
+            note = _md_text(note[:200])
             pr = f"[link]({r.pr_url})" if r.pr_url else ""
             lines.append(f"| {r.name} | {r.status} | {risk} | {r.branch or ''} | {pr} | {note} |")
         if include_diffs:
@@ -155,6 +155,12 @@ class ChangeSummary:
             out.append(f"  {r.name:<24} {r.status:<13}{risk}"
                        + (f"  {r.pr_url}" if r.pr_url else "") + (f"  {r.message}" if r.message else ""))
         return "\n".join(out) + "\n"
+
+
+def _md_text(s: str | None) -> str:
+    """Plain text in a markdown table/line: HTML-escaped so GitHub does not swallow `<...>`."""
+    return ((s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace("|", "\\|").replace("\r", "").replace("\n", " "))
 
 
 class TargetFailed(Exception):
