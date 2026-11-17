@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 
 from ...models import Severity
-from ...util.text import line_of_offset, truncate
+from ...util.text import line_of_offset, strip_sql_comments, truncate
 
 DIALECT_ALIASES = {
     "postgres": "postgresql",
@@ -52,6 +52,8 @@ class SqlRisk:
     action: str
     statement: str
     line: int
+    table: str | None = None  # target table (normalised), when known
+    scans: bool = False  # cost grows with table size (rewrite / full scan / lock while building)
 
 
 # --------------------------------------------------------------------------- lexing
@@ -218,19 +220,115 @@ def analyze_sql(sql: str, *, dialect: str | None = None, base_line: int = 1) -> 
     risks: list[SqlRisk] = []
     for st in split_statements(sql, dialect=dialect):
         line = base_line + st.line - 1
+        table = statement_table(st.text)
         for r in _classify(st.masked, dialect):
             r.statement = truncate(st.text, 300)
             r.line = line
+            # the original text keeps quoted identifiers that `masked` blanks out
+            if table and r.table != table:
+                if r.rule == "unique-on-existing-data":
+                    r = unique_risk(table, r.op.rsplit(" on ", 1)[0] + f" on {table}")
+                    r.statement, r.line = truncate(st.text, 300), line
+                r.table = table
             risks.append(r)
     return risks
+
+
+def normalize_table(name: str | None) -> str | None:
+    """'"Public"."Orders"' -> 'public.orders'; None/'?'/'' -> None."""
+    if not name:
+        return None
+    parts = [p.strip().strip('"`[]').lower() for p in str(name).split(".")]
+    parts = [p for p in parts if p]
+    if not parts or parts == ["?"]:
+        return None
+    return ".".join(parts)
+
+
+_PART = r'(?:"[^"]*"|`[^`]*`|\[[^\]]*\]|[\w$#]+)'
+_TBL = rf"({_PART}(?:\s*\.\s*{_PART}){{0,2}})"  # [db.][schema.]table, each part maybe quoted
+_STATEMENT_TABLE = [
+    re.compile(flags=re.I, pattern=rf"^CREATE\s+(?:UNIQUE\s+)?(?:CLUSTERED\s+|NONCLUSTERED\s+|BITMAP\s+)?INDEX\b.*?"
+               rf"\bON\s+(?:ONLY\s+)?{_TBL}"),
+    re.compile(flags=re.I, pattern=rf"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?{_TBL}"),
+    re.compile(flags=re.I, pattern=rf"^LOCK\s+TABLES?\s+(?:ONLY\s+)?{_TBL}"),
+    re.compile(flags=re.I, pattern=rf"^VACUUM\s+FULL\s+(?:VERBOSE\s+|ANALYZE\s+)*{_TBL}"),
+    re.compile(flags=re.I, pattern=rf"^CLUSTER\s+(?:VERBOSE\s+)?{_TBL}"),
+    re.compile(flags=re.I, pattern=rf"^REINDEX\s+(?:\([^)]*\)\s+)?TABLE\s+(?:CONCURRENTLY\s+)?{_TBL}"),
+    re.compile(flags=re.I, pattern=rf"^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?{_TBL}"),
+    re.compile(flags=re.I, pattern=rf"^TRUNCATE\s+(?:TABLE\s+)?(?:ONLY\s+)?{_TBL}"),
+    re.compile(flags=re.I, pattern=rf"^DELETE\s+(?:FROM\s+)?(?:ONLY\s+)?{_TBL}"),
+    re.compile(flags=re.I, pattern=rf"^UPDATE\s+(?:ONLY\s+)?{_TBL}"),
+]
+_CREATE_TABLE = re.compile(
+    flags=re.I,
+    pattern=rf"^CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:GLOBAL\s+|LOCAL\s+)?(?:TEMPORARY|TEMP)\s+|UNLOGGED\s+)?"
+    rf"TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?{_TBL}",
+)
+
+
+def _clean(text: str) -> str:
+    """Comments removed, whitespace collapsed; quoted identifiers kept (unlike `masked`)."""
+    return re.sub(r"\s+", " ", strip_sql_comments(text or "")).strip()
+
+
+def statement_table(text: str) -> str | None:
+    """Target table of one SQL statement, when it has one."""
+    clean = _clean(text)
+    for rx in _STATEMENT_TABLE:
+        m = rx.match(clean)
+        if m:
+            return normalize_table(m.group(1))
+    return None
+
+
+def created_tables(sql: str, *, dialect: str | None = None) -> set[str]:
+    """Tables created by CREATE TABLE statements in a script."""
+    out: set[str] = set()
+    for st in split_statements(sql or "", dialect=dialect):
+        m = _CREATE_TABLE.match(_clean(st.text))
+        if m and (t := normalize_table(m.group(1))):
+            out.add(t)
+    return out
+
+
+ACTION_UNIQUE = (
+    "Check existing rows for duplicates first (SELECT <cols>, COUNT(*) ... GROUP BY <cols> "
+    "HAVING COUNT(*) > 1); the migration fails on deploy if any exist"
+)
+
+
+def unique_risk(table: str | None, op: str) -> SqlRisk:
+    """A unique index/constraint on an existing table fails if the data already has duplicates."""
+    t = normalize_table(table)
+    return SqlRisk(
+        "unique-on-existing-data",
+        Severity.MEDIUM,
+        op,
+        f"Unique index/constraint on existing table {t or '?'} fails if duplicates exist",
+        ACTION_UNIQUE,
+        "",
+        0,
+        table=t,
+        scans=True,
+    )
 
 
 def uses_concurrently(sql: str) -> bool:
     return any(re.search(r"\bCONCURRENTLY\b", st.masked) for st in split_statements(sql or ""))
 
 
-def _risk(rule: str, sev: Severity, op: str, message: str, action: str) -> SqlRisk:
-    return SqlRisk(rule, sev, op, message, action, "", 0)
+def _risk(
+    rule: str,
+    sev: Severity,
+    op: str,
+    message: str,
+    action: str,
+    *,
+    table: str | None = None,
+    scans: bool = False,
+) -> SqlRisk:
+    return SqlRisk(rule, sev, op, message, action, "", 0, normalize_table(table), scans)
 
 
 def _name(raw: str) -> str:
@@ -333,6 +431,9 @@ def _classify(m: str, dialect: str | None) -> list[SqlRisk]:
         )
     elif re.match(r"^CREATE\s+(UNIQUE\s+)?(CLUSTERED\s+|NONCLUSTERED\s+|BITMAP\s+)?INDEX\b", m):
         out.extend(_index_risk(m, dialect))
+        if re.match(r"^CREATE\s+UNIQUE\b", m):
+            tbl = statement_table(m)  # refined from the original text in analyze_sql
+            out.append(unique_risk(tbl, f"CREATE UNIQUE INDEX on {tbl or '?'}"))
     elif re.match(r"^LOCK\s+TABLES?\b", m):
         out.append(
             _risk("locking-ddl", Severity.MEDIUM, "LOCK TABLE", "Explicit table lock", ACTION_LOCK)
@@ -487,6 +588,7 @@ def _alter_table_risks(m: str, dialect: str | None) -> list[SqlRisk]:
                     f"SET NOT NULL {table}.{_name(col)}",
                     f"Adds NOT NULL to {table}.{_name(col)} (full scan; fails if NULLs exist)",
                     "Backfill NULLs first and make sure the running version never writes NULL",
+                    scans=True,
                 )
             )
         elif dialect == "mssql" and re.match(r"^ALTER\s+COLUMN\s+\S+\s+\S+", a):
@@ -515,6 +617,8 @@ def _alter_table_risks(m: str, dialect: str | None) -> list[SqlRisk]:
                         "Build the index concurrently first, then attach the constraint",
                     )
                 )
+                if "USING INDEX" not in rest:  # USING INDEX attaches an already-built index
+                    out.append(unique_risk(table, f"ADD UNIQUE/PK on {table}"))
             elif re.match(r"^(CONSTRAINT|CHECK|INDEX|KEY|PARTITION|PERIOD)\b", rest):
                 continue
             else:
@@ -545,6 +649,8 @@ def _type_change(table: str, col: str) -> SqlRisk:
         f"Changes the type of {table}.{_name(col)} (may rewrite/lock the table, may truncate data)",
         "Verify the conversion is lossless and compatible with the running version; "
         "schedule a low-traffic window for large tables",
+        table=table,
+        scans=True,
     )
 
 

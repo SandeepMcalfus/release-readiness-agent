@@ -26,6 +26,7 @@ messaging:
 
 rules:
   low_traffic: [cutover]
+  large_tables: [orders, audit_log]   # index builds, type changes, NOT NULL, unique on these -> HIGH
 
 gating:
   mode: warn

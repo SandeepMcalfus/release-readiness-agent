@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from dataclasses import replace
 
 from ...models import Finding, Severity
 from ...util.text import compile_patterns, first_match
-from .sql import SqlRisk
+from .sql import SqlRisk, normalize_table
 
 RULE_TITLES = {
     "destructive": "Destructive change",
@@ -16,7 +17,48 @@ RULE_TITLES = {
     "schema-change": "Schema change needs review",
     "locking-ddl": "Locking DDL",
     "opaque-change": "Opaque change",
+    "unique-on-existing-data": "Unique index/constraint on existing data",
 }
+
+# Risks whose cost grows with the number of rows. On a table listed in rules.large_tables
+# they are raised to HIGH; `scans` marks the schema changes that rewrite or scan the table.
+_SIZE_SENSITIVE_RULES = ("locking-ddl", "unique-on-existing-data")
+
+
+def large_table_match(ctx, table: str | None) -> str | None:  # noqa: ANN001
+    """The rules.large_tables entry that matches `table` ("orders", "public.orders", /regex/)."""
+    t = normalize_table(table)
+    if not t:
+        return None
+    candidates = (t, t.rsplit(".", 1)[-1])
+    for raw in ctx.project.large_table_patterns:
+        if len(raw) >= 2 and raw.startswith("/") and raw.endswith("/"):
+            rx = re.compile(raw[1:-1], re.IGNORECASE)
+            if any(rx.fullmatch(c) for c in candidates):
+                return raw
+        else:
+            want = normalize_table(raw)
+            if want and (want == t or ("." not in want and want == candidates[1])):
+                return raw
+    return None
+
+
+def _escalate(ctx, r: SqlRisk) -> SqlRisk:  # noqa: ANN001
+    if r.severity >= Severity.HIGH or not (r.rule in _SIZE_SENSITIVE_RULES or r.scans):
+        return r
+    hit = large_table_match(ctx, r.table)
+    if not hit:
+        return r
+    action = r.action
+    if "low-traffic" not in action.lower():
+        action += "; large table: schedule a low-traffic window"
+    return replace(
+        r,
+        severity=Severity.HIGH,
+        message=f"{r.message} (large table)",
+        action=action,
+        op=f"{r.op} [large table: rules.large_tables {hit!r}]",
+    )
 
 
 def risks_to_findings(
@@ -26,10 +68,21 @@ def risks_to_findings(
     unit: str,
     file: str | None,
     line: int | None,  # noqa: ANN001
+    new_tables: set[str] | None = None,
 ) -> list[Finding]:
-    """One finding per (unit, rule); the most severe risk leads, the rest go in detail."""
+    """One finding per (unit, rule); the most severe risk leads, the rest go in detail.
+
+    new_tables: tables created by this release. A unique index on them cannot meet old
+    duplicates and they are not large yet, so size/data risks on them are dropped/kept as is.
+    """
+    created = {t for t in (normalize_table(x) for x in (new_tables or ())) if t}
     groups: dict[str, list[SqlRisk]] = defaultdict(list)
     for r in risks:
+        if r.table and (r.table in created or r.table.rsplit(".", 1)[-1] in created):
+            if r.rule == "unique-on-existing-data":
+                continue
+        else:
+            r = _escalate(ctx, r)
         groups[r.rule].append(r)
     out: list[Finding] = []
     for rule, items in groups.items():
@@ -52,6 +105,7 @@ def risks_to_findings(
                 line=lead.line or line,
                 subject=unit,
                 operations=[r.op for r in items],
+                tables=sorted({r.table for r in items if r.table}),
             )
         )
     return out

@@ -35,6 +35,7 @@ messaging:
 
 rules:
   low_traffic: [cutover, "/DO-\\d+/"]   # words, or /regex/; matching migrations need a low-traffic window
+  large_tables: [orders, audit.events, "/.*_history/"]   # tables too big to lock or rewrite during a deploy
   severity:                          # override the severity of any rule (wildcards allowed)
     schemas.field-renamed: medium
     "messaging.unused-*": info

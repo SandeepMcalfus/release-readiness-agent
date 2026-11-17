@@ -157,6 +157,11 @@ class ProjectConfig:
         return out
 
     @property
+    def large_table_patterns(self) -> list[str]:
+        v = self.rules.get("large_tables") or []
+        return [str(x) for x in (v if isinstance(v, list) else [v])]
+
+    @property
     def low_traffic_patterns(self) -> list[str]:
         v = self.rules.get("low_traffic") or []
         return [str(x) for x in (v if isinstance(v, list) else [v])]
@@ -281,6 +286,20 @@ def parse_config(raw: dict[str, Any], *, source: str | None = None) -> ProjectCo
             Severity.parse(v)
         except ValueError as exc:
             raise ConfigError(f"{where}: rules.severity.{k}: {exc}") from exc
+    for key in ("low_traffic", "large_tables"):
+        val = rules.get(key)
+        if val is None:
+            continue
+        items = val if isinstance(val, list) else [val]
+        for item in items:
+            if not isinstance(item, str | int) or isinstance(item, bool) or not str(item).strip():
+                raise ConfigError(f"{where}: rules.{key} must be a list of names or /regex/ patterns")
+            text = str(item)
+            if len(text) >= 2 and text.startswith("/") and text.endswith("/"):
+                try:
+                    re.compile(text[1:-1])
+                except re.error as exc:
+                    raise ConfigError(f"{where}: rules.{key}: invalid regex {text}: {exc}") from exc
 
     checks: dict[str, CheckSettings] = {}
     for name, value in checks_raw.items():

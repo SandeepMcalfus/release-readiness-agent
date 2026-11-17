@@ -65,6 +65,7 @@ secrets: {adapter: gcp-secret-manager, project: "acme-{env}"}
 messaging: {adapter: kafka, topics: ["**/kafka.yaml"]}
 rules:
   low_traffic: [cutover]
+  large_tables: [orders, audit_log]   # locking/rewriting DDL on these is HIGH
 gating:
   mode: warn          # start with warn; switch to block when the team trusts it
   fail_on: high

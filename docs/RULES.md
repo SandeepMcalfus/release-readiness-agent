@@ -21,11 +21,30 @@ Severities below are defaults.
 | `out-of-order` | HIGH | New Flyway version ≤ highest released version (INFO with `out_of_order: true`) |
 | `deleted-changeset` / `deleted-migration` | MEDIUM | Released change removed from source |
 | `schema-change` | MEDIUM | Type change, drop constraint/view/sequence, SET NOT NULL (drop index: LOW) |
-| `locking-ddl` | MEDIUM | Index build without CONCURRENTLY/ONLINE, LOCK TABLE, VACUUM FULL, CLUSTER, REINDEX |
+| `locking-ddl` | MEDIUM | Index build without CONCURRENTLY/ONLINE, LOCK TABLE, VACUUM FULL, CLUSTER, REINDEX. HIGH on a large table |
+| `unique-on-existing-data` | MEDIUM | Unique index / unique constraint / primary key added to an existing table: the deploy fails if the data already has duplicates. Also flagged when built CONCURRENTLY or on MySQL. Not flagged for tables created in the same release. HIGH on a large table |
 | `description-changed`, `invalid-name`, `master-missing`, `parse-error` | MEDIUM | |
 | `missing-rollback` | LOW | New change type without automatic rollback and no rollback block |
 | `checksum-acknowledged`, `opaque-change`, `undo-without-migration` | LOW | |
 | `run-on-change`, `run-always`, `repeatable-changed` | INFO | |
+
+### Large tables
+
+The agent reads the repository, not the database, so it cannot know how many rows a table
+has. List the tables that are too big to lock or rewrite during a deploy:
+
+```yaml
+rules:
+  large_tables: [orders, audit.events, "/.*_history/"]   # name, schema.name, or /regex/ (full match)
+```
+
+On those tables, operations whose cost grows with the row count are raised to **HIGH** and marked
+"(large table)": `locking-ddl` (index builds without CONCURRENTLY/ONLINE, LOCK, VACUUM FULL, ...),
+`unique-on-existing-data`, and the `schema-change` operations that scan or rewrite the table (type
+changes, SET NOT NULL / addNotNullConstraint). Dropping an index or constraint is not escalated.
+Tables created in the same release are never treated as large. The fix the report suggests is an
+online build (`CREATE INDEX CONCURRENTLY` with `runInTransaction="false"` on PostgreSQL, `ONLINE`
+on Oracle) or a low-traffic window. An explicit `rules.severity` override still wins.
 
 ## workflows (BPMN: Camunda 7/8, Flowable, Activiti)
 

@@ -11,7 +11,14 @@ from ...models import Finding, Severity
 from ...util.paths import filter_paths
 from ..base import Adapter, CheckContext, Opt
 from .common import low_traffic_finding, low_traffic_patterns, risks_to_findings
-from .sql import DIALECTS, analyze_sql, detect_dialect, normalize_dialect, sql_comments
+from .sql import (
+    DIALECTS,
+    analyze_sql,
+    created_tables,
+    detect_dialect,
+    normalize_dialect,
+    sql_comments,
+)
 
 DEFAULT_LOCATIONS = ["**/db/migration/**", "**/db/migrations/**", "**/flyway/**"]
 DEFAULT_EXCLUDE = ["**/src/test/**", "**/test/resources/**"]
@@ -423,9 +430,13 @@ class FlywayAdapter(Adapter):
                 )
 
         risky = 0
+        texts = {m.path: ("" if m.is_java else content(ws.head, m.path)) for m in to_analyse}
+        new_tables: set[str] = set()
+        for t in (x for m in to_analyse for x in created_tables(texts[m.path], dialect=dialect)):
+            new_tables.update((t, t.rsplit(".", 1)[-1]))
         for m in to_analyse:
             before = len(findings)
-            text = "" if m.is_java else content(ws.head, m.path)
+            text = texts[m.path]
             lt = low_traffic_finding(
                 ctx,
                 patterns,
@@ -454,7 +465,11 @@ class FlywayAdapter(Adapter):
                 )
             else:
                 risks = analyze_sql(text, dialect=dialect)
-                findings.extend(risks_to_findings(ctx, risks, unit=m.label, file=m.path, line=1))
+                findings.extend(
+                    risks_to_findings(
+                        ctx, risks, unit=m.label, file=m.path, line=1, new_tables=new_tables
+                    )
+                )
             if any(f.severity >= Severity.MEDIUM for f in findings[before:]):
                 risky += 1
 

@@ -769,14 +769,37 @@ def _truthy(v: str | None) -> bool:
     return str(v).strip().lower() in ("true", "1", "yes") if v is not None else False
 
 
+def changeset_created_tables(changesets: list[LBChangeSet]) -> set[str]:
+    """Tables created (createTable or CREATE TABLE in sql) by these changesets."""
+    from .sql import created_tables, normalize_table
+
+    out: set[str] = set()
+    for cs in changesets:
+        for ch in cs.changes:
+            if ch.type == "createTable":
+                name = ch.attrs.get("tableName")
+                if ch.attrs.get("schemaName") and name:
+                    name = f"{ch.attrs['schemaName']}.{name}"
+                if t := normalize_table(name):
+                    out.add(t)
+                    out.add(t.rsplit(".", 1)[-1])
+            if ch.sql:
+                for t in created_tables(ch.sql):
+                    out.update((t, t.rsplit(".", 1)[-1]))
+    return out
+
+
 def change_risks(cs: LBChangeSet, dialect: str | None) -> list[SqlRisk]:
     out: list[SqlRisk] = []
     line = cs.line or 0
 
-    def add(rule: str, sev: Severity, op: str, msg: str, action: str) -> None:
-        out.append(SqlRisk(rule, sev, op, msg, action, "", line))
+    from .sql import ACTION_DESTRUCTIVE, ACTION_LOCK, ACTION_RENAME, normalize_table, unique_risk
 
-    from .sql import ACTION_DESTRUCTIVE, ACTION_LOCK, ACTION_RENAME
+    def add(rule: str, sev: Severity, op: str, msg: str, action: str, *, scans: bool = False) -> None:
+        tbl = normalize_table(a.get("tableName") or a.get("baseTableName"))
+        if tbl and a.get("schemaName"):
+            tbl = normalize_table(f"{a.get('schemaName')}.{tbl}")
+        out.append(SqlRisk(rule, sev, op, msg, action, "", line, tbl, scans))
 
     for ch in cs.changes:
         t, a = ch.type, ch.attrs
@@ -856,6 +879,7 @@ def change_risks(cs: LBChangeSet, dialect: str | None) -> list[SqlRisk]:
                 f"Changes the type of {table}.{col} to {a.get('newDataType', '?')}",
                 "Verify the conversion is lossless and compatible with the running version; "
                 "schedule a low-traffic window for large tables",
+                scans=True,
             )
         elif t == "addNotNullConstraint":
             col = a.get("columnName", "?")
@@ -874,6 +898,7 @@ def change_risks(cs: LBChangeSet, dialect: str | None) -> list[SqlRisk]:
                     f"addNotNullConstraint {table}.{col}",
                     f"Adds NOT NULL to {table}.{col} (updates NULL rows, scans the table)",
                     "Make sure the running version never writes NULL to this column",
+                    scans=True,
                 )
         elif t == "addColumn":
             for c in ch.columns:
@@ -918,8 +943,15 @@ def change_risks(cs: LBChangeSet, dialect: str | None) -> list[SqlRisk]:
                 "Check query plans that depend on it",
             )
         elif t in ("createIndex", "addUniqueConstraint", "addPrimaryKey"):
+            if t != "createIndex" or _truthy(a.get("unique")):
+                tbl = normalize_table(a.get("tableName"))
+                if tbl and a.get("schemaName"):
+                    tbl = normalize_table(f"{a.get('schemaName')}.{tbl}")
+                ur = unique_risk(tbl, f"{t} on {table}")
+                ur.line = line
+                out.append(ur)
             if dialect == "mysql":
-                continue
+                continue  # InnoDB builds secondary indexes online
             sev = Severity.MEDIUM if dialect in ("postgresql", "oracle") else Severity.LOW
             add(
                 "locking-ddl",
@@ -1247,6 +1279,7 @@ class LiquibaseAdapter(Adapter):
 
         # -- risk analysis of new / re-running changesets
         patterns = low_traffic_patterns(ctx)
+        new_tables = changeset_created_tables(analysed)
         risky = 0
         for cs in analysed:
             cs_dialect = dialect
@@ -1290,7 +1323,11 @@ class LiquibaseAdapter(Adapter):
                         subject=cs.id,
                     )
                 )
-            findings.extend(risks_to_findings(ctx, risks, unit=cs.id, file=cs.file, line=cs.line))
+            findings.extend(
+                risks_to_findings(
+                    ctx, risks, unit=cs.id, file=cs.file, line=cs.line, new_tables=new_tables
+                )
+            )
             if cs.run_always and cs in new_sets:
                 findings.append(
                     ctx.finding(

@@ -63,6 +63,7 @@ class Detection:
             "",
             "rules:",
             "  low_traffic: [cutover]      # changesets/migrations matching these need a low-traffic window",
+            "  # large_tables: [orders]    # tables too big to lock/rewrite during a deploy (names or /regex/)",
             "",
             "gating:",
             "  mode: warn                  # start with warn; switch to block once the team trusts the report",
