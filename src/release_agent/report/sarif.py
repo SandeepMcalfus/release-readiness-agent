@@ -17,6 +17,10 @@ _LEVEL = {
 
 
 def render_sarif(report: Report) -> str:
+    """Render findings (except OK) as a SARIF 2.1.0 log.
+
+    Waived findings are included as suppressions; each rule appears once in the driver.
+    """
     rules: dict[str, dict] = {}
     results = []
     for f in report.findings:

@@ -63,7 +63,7 @@ class EnvironmentConfig:
 
             def repl(m: re.Match[str]) -> str:
                 """Return the value for a {key} match, or leave the placeholder as-is if unknown."""
-                key =m.group(1)
+                key = m.group(1)
                 if key in ctx:
                     return str(ctx[key])
                 return m.group(0)

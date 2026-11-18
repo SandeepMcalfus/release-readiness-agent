@@ -14,6 +14,8 @@ MAX_PAGES = 50
 
 
 class BitbucketHost(GitHost):
+    """Bitbucket Cloud adapter (API 2.0); pull request labels are not supported."""
+
     kind = "bitbucket"
     max_body = 32768
     supports_labels = False
@@ -21,9 +23,14 @@ class BitbucketHost(GitHost):
 
     @staticmethod
     def default_api_url(remote: RemoteInfo) -> str:
+        """The Bitbucket Cloud API base URL."""
         return "https://api.bitbucket.org/2.0"
 
     def auth_headers(self) -> dict[str, str]:
+        """Bearer token (explicit or BITBUCKET_TOKEN), else Basic auth from username/app password.
+
+        Raises BackendError when no credentials are set.
+        """
         token = self._token or os.environ.get("BITBUCKET_TOKEN")
         if token:
             return {"Authorization": f"Bearer {token}"}
@@ -35,10 +42,12 @@ class BitbucketHost(GitHost):
 
     @property
     def _repo(self) -> str:
+        """API path of the repository (`/repositories/<owner>/<repo>`)."""
         return (f"/repositories/{urllib.parse.quote(self.remote.owner)}/"
                 f"{urllib.parse.quote(self.remote.repo)}")
 
     def _pages(self, path: str, params: dict[str, Any] | None = None):
+        """Yield items from a paginated endpoint, following `next` links for up to MAX_PAGES."""
         r = self._req("GET", path, params={**(params or {}), "pagelen": 50})
         for _ in range(MAX_PAGES):
             data = r.json() or {}
@@ -50,6 +59,7 @@ class BitbucketHost(GitHost):
 
     @staticmethod
     def _pr(d: dict[str, Any]) -> PullRequest:
+        """PullRequest from a Bitbucket pull request JSON object."""
         return PullRequest(
             id=d.get("id"), url=((d.get("links") or {}).get("html") or {}).get("href"),
             title=d.get("title") or "", draft=bool(d.get("draft")),
@@ -59,6 +69,7 @@ class BitbucketHost(GitHost):
         )
 
     def find_open_pr(self, source_branch, target_branch=None):
+        """First OPEN PR from `source_branch` (and into `target_branch`, if given), or None."""
         q = f'state="OPEN" AND source.branch.name="{source_branch}"'
         if target_branch:
             q += f' AND destination.branch.name="{target_branch}"'
@@ -70,6 +81,10 @@ class BitbucketHost(GitHost):
 
     def create_pr(self, source_branch, target_branch, title, body, *, draft=False, labels=(),
                   reviewers=()):
+        """Create a PR that closes its source branch on merge, with optional reviewers.
+
+        Reviewers in `{...}` form are UUIDs, others account ids; labels only add a note.
+        """
         payload: dict[str, Any] = {
             "title": title, "description": truncate_body(body, self.max_body),
             "source": {"branch": {"name": source_branch}},
@@ -85,6 +100,7 @@ class BitbucketHost(GitHost):
         return pr
 
     def update_pr(self, pr_id, *, title=None, body=None):
+        """PUT the PR's title and/or (truncated) description."""
         payload: dict[str, Any] = {}
         if title is not None:
             payload["title"] = title
@@ -93,6 +109,7 @@ class BitbucketHost(GitHost):
         return self._pr(self._req("PUT", f"{self._repo}/pullrequests/{pr_id}", json_body=payload).json())
 
     def upsert_comment(self, pr_id, marker, body):
+        """Edit the first non-deleted comment containing `marker`, else post a new one."""
         body = truncate_body(ensure_marker(body, marker), self.max_body)
         base = f"{self._repo}/pullrequests/{pr_id}/comments"
         for c in self._pages(base):
@@ -104,4 +121,5 @@ class BitbucketHost(GitHost):
                              url=((d.get("links") or {}).get("html") or {}).get("href"))
 
     def add_labels(self, pr_id, labels):
+        """Do nothing: Bitbucket Cloud has no PR labels."""
         return None  # not supported by Bitbucket Cloud

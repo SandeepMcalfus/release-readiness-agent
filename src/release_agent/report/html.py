@@ -31,6 +31,10 @@ ul{margin:6px 0 0 18px;padding:0}
 
 
 def render_html(report: Report) -> str:
+    """Render the report as a standalone HTML page.
+
+    Shows severity badges, the gate verdict, a findings table, and waived findings and notes.
+    """
     c = report.counts()
     g = report.gate
     if g.blocked:

@@ -31,7 +31,7 @@ log = logging.getLogger("release_agent")
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the argparse parser for the check, change, init, validate and list-checks commands."""
-    p =argparse.ArgumentParser(
+    p = argparse.ArgumentParser(
         prog="release-agent",
         description="Release Readiness Agent: check releases for deploy risks; roll changes out across repos.",
     )
@@ -133,7 +133,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     from .vcs import open_workspace
 
     repo = Path(args.repo).resolve()
-    workspace = open_woXrkspace(repo, base=args.base, head=args.head, release=args.release,
+    workspace = open_workspace(repo, base=args.base, head=args.head, release=args.release,
                                base_dir=args.base_dir)
     cfg = load_config(args.config, repo_root=workspace.root if not args.config else None)
     opts = RunOptions(

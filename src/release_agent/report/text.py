@@ -18,10 +18,15 @@ _RESET = "\033[0m"
 
 
 def _c(text: str, sev: str, color: bool) -> str:
+    """Wrap text in the ANSI colour for a severity when color is on."""
     return f"{_COLORS.get(sev, '')}{text}{_RESET}" if color else text
 
 
 def render_text(report: Report, *, color: bool = False, verbose: bool = False, width: int | None = None) -> str:
+    """Render the report as a plain-text table sized to the terminal width.
+
+    INFO rows and finding details appear only when verbose; ends with the gate verdict.
+    """
     width = width or min(shutil.get_terminal_size((120, 20)).columns, 160)
     c = report.counts()
     lines: list[str] = []
@@ -126,6 +131,7 @@ def render_text(report: Report, *, color: bool = False, verbose: bool = False, w
 
 
 def _result_label(r: CheckResult) -> str:
+    """Label for a clean check's row: the adapter's display name, else the check title."""
     from ..models import ADAPTER_LABELS
 
     if r.adapter:

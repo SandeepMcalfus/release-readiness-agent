@@ -484,7 +484,7 @@ class Vault(Backend):
 
     def location(self, settings, env_name):
         """Location is (address, mount, kv_version, namespace), with VAULT_* env fallbacks."""
-        addr =settings.get("address") or os.environ.get("VAULT_ADDR")
+        addr = settings.get("address") or os.environ.get("VAULT_ADDR")
         if not addr:
             raise BackendUnavailable(
                 "no Vault address configured (set `address` or VAULT_ADDR)", fatal_for_location=True
@@ -685,7 +685,7 @@ class Inventory(Backend):
 
     def lookup(self, loc, key, version, prop):
         """MISSING if key is unlisted; PROPERTY_MISSING if properties are listed but not prop."""
-        entries =self._entries(dict(loc).get("env"))
+        entries = self._entries(dict(loc).get("env"))
         if key not in entries:
             return LookupResult(MISSING, f"{key!r} is not listed in the secret inventory")
         props = entries[key]

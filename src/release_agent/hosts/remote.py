@@ -17,6 +17,8 @@ _TOKEN_ENV = (
 
 @dataclass(frozen=True)
 class RemoteInfo:
+    """Parsed git remote: host kind, scheme, host and the repository's namespace and name."""
+
     url: str                 # credential-free form of the original URL
     kind: str                # github | gitlab | bitbucket | azure | unknown | local
     scheme: str              # https | http | ssh | file | local
@@ -29,10 +31,12 @@ class RemoteInfo:
 
     @property
     def full_name(self) -> str:
+        """`owner/repo`, or just the repo name when there is no owner."""
         return f"{self.owner}/{self.repo}" if self.owner else self.repo
 
     @property
     def web_url(self) -> str:
+        """Browser URL of the repository (the clean remote URL when there is no host)."""
         if self.kind == "azure":
             return (f"https://dev.azure.com/{self.organization}/"
                     f"{urllib.parse.quote(self.project or '')}/_git/{urllib.parse.quote(self.repo)}")
@@ -62,6 +66,7 @@ def redact(text: str | None) -> str:
 
 
 def _strip(path: str) -> list[str]:
+    """Non-empty segments of a URL path, unquoted and without a trailing `.git`."""
     path = urllib.parse.unquote(path).strip().strip("/")
     if path.endswith(".git"):
         path = path[:-4]
@@ -69,6 +74,7 @@ def _strip(path: str) -> list[str]:
 
 
 def _guess_kind(host: str) -> str:
+    """Host kind (azure, bitbucket, github, gitlab or unknown) inferred from the hostname."""
     h = host.lower()
     if h in ("dev.azure.com", "ssh.dev.azure.com", "vs-ssh.visualstudio.com") or h.endswith(".visualstudio.com"):
         return "azure"

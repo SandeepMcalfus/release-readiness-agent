@@ -39,6 +39,11 @@ def _code(s: str | None) -> str:
 
 def render_markdown(report: Report, *, marker: bool = True, include_info: bool = False,
                     max_rows: int = 200) -> str:
+    """Render the report as markdown for a PR/MR comment or step summary.
+
+    Starts with COMMENT_MARKER (so the comment can be updated) unless marker is False.
+    INFO rows are hidden unless include_info; rows beyond max_rows are counted, not shown.
+    """
     c = report.counts()
     out: list[str] = []
     if marker:

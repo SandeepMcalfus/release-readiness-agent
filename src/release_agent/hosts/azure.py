@@ -46,13 +46,16 @@ class AzureDevOpsHost(GitHost):
 
     @property
     def _repo(self) -> str:
+        """API path prefix of the repository within its project."""
         return (f"/{urllib.parse.quote(self.remote.project or '')}/_apis/git/repositories/"
                 f"{urllib.parse.quote(self.remote.repo)}")
 
     def _web(self, pr_id: Any) -> str:
+        """Browser URL of a pull request."""
         return f"{self.remote.web_url}/pullrequest/{pr_id}"
 
     def _pr(self, d: dict[str, Any]) -> PullRequest:
+        """PullRequest from an Azure DevOps pull request JSON object."""
         return PullRequest(
             id=d.get("pullRequestId"), url=self._web(d.get("pullRequestId")),
             title=d.get("title") or "", draft=bool(d.get("isDraft")),
@@ -61,6 +64,7 @@ class AzureDevOpsHost(GitHost):
         )
 
     def find_open_pr(self, source_branch, target_branch=None):
+        """First active PR from `source_branch`, paging 100 at a time (stops after ~5000)."""
         params = {**API, "searchCriteria.status": "active",
                   "searchCriteria.sourceRefName": f"refs/heads/{source_branch}"}
         if target_branch:
@@ -79,6 +83,10 @@ class AzureDevOpsHost(GitHost):
 
     def create_pr(self, source_branch, target_branch, title, body, *, draft=False, labels=(),
                   reviewers=()):
+        """Create a PR with optional reviewers (by id), then add labels.
+
+        A labelling failure is recorded in the PR's notes instead of raising.
+        """
         payload: dict[str, Any] = {
             "sourceRefName": f"refs/heads/{source_branch}",
             "targetRefName": f"refs/heads/{target_branch}",
@@ -97,6 +105,7 @@ class AzureDevOpsHost(GitHost):
         return pr
 
     def update_pr(self, pr_id, *, title=None, body=None):
+        """PATCH the PR's title and/or (truncated) description."""
         payload: dict[str, Any] = {}
         if title is not None:
             payload["title"] = title
@@ -106,6 +115,7 @@ class AzureDevOpsHost(GitHost):
                                   json_body=payload).json())
 
     def upsert_comment(self, pr_id, marker, body):
+        """Edit the first non-deleted thread comment containing `marker`, else start a thread."""
         body = truncate_body(ensure_marker(body, marker), 150_000)
         base = f"{self._repo}/pullRequests/{pr_id}/threads"
         threads = (self._req("GET", base, params=API).json() or {}).get("value") or []
@@ -121,6 +131,7 @@ class AzureDevOpsHost(GitHost):
         return CommentResult(id=d.get("id"), action="created")
 
     def add_labels(self, pr_id, labels):
+        """Add each non-empty label to the PR, one request per label."""
         for name in [x for x in labels if x]:
             self._req("POST", f"{self._repo}/pullRequests/{pr_id}/labels", params=API,
                       json_body={"name": name})

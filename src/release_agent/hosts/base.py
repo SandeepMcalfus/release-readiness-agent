@@ -18,7 +18,7 @@ TRUNCATION_NOTE = "\n\n> _Truncated: the content exceeded this host's size limit
 class PullRequest:
     """Host-neutral view of a pull/merge request, plus notes about partial failures."""
 
-    id: Any                       # host-specific id used for API calls (number / iid / id)
+    id: Any                        # host-specific id used for API calls (number / iid / id)
     url: str | None
     title: str = ""
     draft: bool = False
@@ -179,7 +179,7 @@ class NoneHost(GitHost):
         return PullRequest(id=pr_id, url=None, title=title or "", notes=[self.reason])
 
     def upsert_comment(self, pr_id, marker, body):
-        """"Skipped" result with the reason; no comment is posted."""
+        """Result with action "skipped" and the reason; no comment is posted."""
         return CommentResult(id=None, action="skipped", message=self.reason)
 
     def add_labels(self, pr_id, labels):

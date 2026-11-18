@@ -20,6 +20,10 @@ FORMATS = {
 
 
 def render(report: Report, fmt: str = "text", **kw) -> str:
+    """Render the report in the named format, passing extra keywords to that renderer.
+
+    Raises ValueError for an unknown format.
+    """
     try:
         fn = FORMATS[fmt.lower()]
     except KeyError as exc:

@@ -65,7 +65,7 @@ class CheckStatus(str, enum.Enum):
 class Finding:
     """One deploy risk reported by a check, with its severity, location and waiver state."""
 
-    check: str                    # plugin name, e.g. "migrations"
+    check: str                     # plugin name, e.g. "migrations"
     rule: str                      # stable rule id, e.g. "migrations.low-traffic"
     severity: Severity
     title: str                     # short "FINDING" column text
