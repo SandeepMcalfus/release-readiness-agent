@@ -24,6 +24,10 @@ class Severity(enum.IntEnum):
 
     @classmethod
     def parse(cls, value: str | Severity | None, default: Severity | None = None) -> Severity:
+        """Parse a severity name case-insensitively, accepting aliases like critical or warning.
+
+        Empty values return default (ValueError if there is none); unknown names raise ValueError.
+        """
         if isinstance(value, Severity):
             return value
         if value is None or str(value).strip() == "":
@@ -43,10 +47,13 @@ class Severity(enum.IntEnum):
 
     @property
     def label(self) -> str:
+        """The severity's display name, e.g. "HIGH"."""
         return self.name
 
 
 class CheckStatus(str, enum.Enum):
+    """Outcome of running one check."""
+
     PASSED = "passed"        # ran, nothing above INFO
     FINDINGS = "findings"    # ran, produced actionable findings
     ERROR = "error"          # crashed or could not complete
@@ -56,7 +63,9 @@ class CheckStatus(str, enum.Enum):
 
 @dataclass
 class Finding:
-    check: str                     # plugin name, e.g. "migrations"
+    """One deploy risk reported by a check, with its severity, location and waiver state."""
+
+    check: str                    # plugin name, e.g. "migrations"
     rule: str                      # stable rule id, e.g. "migrations.low-traffic"
     severity: Severity
     title: str                     # short "FINDING" column text
@@ -74,6 +83,7 @@ class Finding:
 
     @property
     def display_check(self) -> str:
+        """Label for the CHECK column: the adapter's display name, else the check's."""
         if self.adapter:
             return ADAPTER_LABELS.get(self.adapter, self.adapter)
         return CHECK_LABELS.get(self.check, self.check)
@@ -87,11 +97,13 @@ class Finding:
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
     def location(self) -> str:
+        """The finding's location as file:line (or just file), or "" if it has no file."""
         if not self.file:
             return ""
         return f"{self.file}:{self.line}" if self.line else self.file
 
     def to_dict(self) -> dict[str, Any]:
+        """JSON-ready dict of the finding, with severity names, fingerprint and display label."""
         d = asdict(self)
         d["severity"] = self.severity.name
         d["original_severity"] = self.original_severity.name if self.original_severity else None
@@ -102,6 +114,8 @@ class Finding:
 
 @dataclass
 class CheckResult:
+    """The outcome of one check run: status, findings, timing, error and notes."""
+
     check: str
     title: str
     status: CheckStatus
@@ -114,10 +128,12 @@ class CheckResult:
 
     @property
     def max_severity(self) -> Severity:
+        """Highest severity among unwaived findings, or OK if there are none."""
         active = [f.severity for f in self.findings if not f.waived]
         return max(active, default=Severity.OK)
 
     def to_dict(self) -> dict[str, Any]:
+        """JSON-ready dict of the result, including its serialised findings."""
         return {
             "check": self.check,
             "title": self.title,
@@ -134,6 +150,8 @@ class CheckResult:
 
 @dataclass
 class GateDecision:
+    """Whether the release is blocked, and the findings that reached the fail_on threshold."""
+
     mode: str                 # "warn" | "block"
     fail_on: Severity
     blocked: bool             # True only when mode == block and threshold reached
@@ -141,6 +159,7 @@ class GateDecision:
     reasons: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
+        """JSON-ready dict of the gate decision."""
         return {
             "mode": self.mode,
             "fail_on": self.fail_on.name,
@@ -152,6 +171,8 @@ class GateDecision:
 
 @dataclass
 class Report:
+    """The full release-readiness report: refs compared, per-check results and the gate."""
+
     project: str
     base: str | None
     head: str | None
@@ -168,6 +189,7 @@ class Report:
 
     @property
     def findings(self) -> list[Finding]:
+        """All findings from every check result, including waived ones."""
         out: list[Finding] = []
         for r in self.results:
             out.extend(r.findings)
@@ -175,9 +197,11 @@ class Report:
 
     @property
     def active_findings(self) -> list[Finding]:
+        """Findings that are not waived."""
         return [f for f in self.findings if not f.waived]
 
     def counts(self) -> dict[str, int]:
+        """Active findings per severity, plus OK (clean checks), WAIVED and ERRORS counts."""
         c = {s.name: 0 for s in sorted(Severity, reverse=True)}
         for f in self.active_findings:
             c[f.severity.name] += 1
@@ -197,6 +221,7 @@ class Report:
         return [*active, *clean]
 
     def to_dict(self) -> dict[str, Any]:
+        """JSON-ready dict of the whole report, including counts, gate and results."""
         return {
             "project": self.project,
             "repo": self.repo,
@@ -214,6 +239,7 @@ class Report:
 
 
 def _is_clean(r: CheckResult) -> bool:
+    """True if a check ran (no error/unverified) and has nothing unwaived above INFO."""
     if r.status in (CheckStatus.ERROR, CheckStatus.UNVERIFIED):
         return False
     return all(f.waived or f.severity <= Severity.INFO for f in r.findings)

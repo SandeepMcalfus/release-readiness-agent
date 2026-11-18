@@ -30,18 +30,24 @@ PROMOTIONS = {
 
 @dataclass(eq=False)
 class Prim:
+    """Avro primitive type, with an optional logicalType."""
+
     name: str
     logical: str | None = None
 
 
 @dataclass(eq=False)
 class Ref:
+    """Reference to a named type not defined (yet) in the current document."""
+
     fullname: str
     short: str
 
 
 @dataclass(eq=False)
 class Field:
+    """Record field: name, parsed type, whether it has a default, and its aliases."""
+
     name: str
     type: Any
     has_default: bool
@@ -50,6 +56,8 @@ class Field:
 
 @dataclass(eq=False)
 class Record:
+    """Avro record (or error) type with its fields."""
+
     fullname: str
     aliases: list[str]
     fields: list[Field] = field(default_factory=list)
@@ -58,6 +66,8 @@ class Record:
 
 @dataclass(eq=False)
 class Enum:
+    """Avro enum type: symbols plus the optional enum default."""
+
     fullname: str
     aliases: list[str]
     symbols: list[str]
@@ -66,16 +76,22 @@ class Enum:
 
 @dataclass(eq=False)
 class Array:
+    """Avro array type."""
+
     items: Any
 
 
 @dataclass(eq=False)
 class Map:
+    """Avro map type (string keys)."""
+
     values: Any
 
 
 @dataclass(eq=False)
 class Fixed:
+    """Avro fixed type: byte size and optional logicalType."""
+
     fullname: str
     aliases: list[str]
     size: int
@@ -84,25 +100,36 @@ class Fixed:
 
 @dataclass(eq=False)
 class Union:
+    """Avro union: the list of branch types."""
+
     branches: list[Any]
 
 
 def short(name: str) -> str:
+    """Unqualified name: the part after the last dot."""
     return name.rsplit(".", 1)[-1]
 
 
 def _full(name: str, ns: str | None) -> str:
+    """Qualify `name` with namespace `ns` unless it is already dotted or there is no namespace."""
     if "." in name or not ns:
         return name
     return f"{ns}.{name}"
 
 
 class Parser:
+    """Turns Avro schema JSON into the model nodes, registering named types by full name."""
+
     def __init__(self) -> None:
+        """Start with an empty named-type registry for one document."""
         self.named: dict[str, Any] = {}  # fullname -> node (this document)
         self.top: list[Any] = []
 
     def parse(self, js: Any, ns: str | None) -> Any:
+        """Parse one schema element in namespace `ns` into a model node.
+
+        Unknown type names become `Ref`s; malformed elements raise SchemaParseError.
+        """
         if isinstance(js, str):
             if js in PRIMITIVES:
                 return Prim(js)
@@ -179,6 +206,7 @@ class Parser:
 
 
 def describe(n: Any) -> str:
+    """Human-readable type string for a node, e.g. `array<long>` or `[null, string]`."""
     if isinstance(n, Prim):
         return n.name + (f"({n.logical})" if n.logical else "")
     if isinstance(n, (Record, Enum, Fixed)):
@@ -201,6 +229,7 @@ class Resolver:
     """Checks whether `reader` can read data written with `writer`."""
 
     def __init__(self, rreg: dict[str, Any], wreg: dict[str, Any], rname: str, wname: str):
+        """Set the reader/writer named-type registries and their labels used in messages."""
         self.rreg, self.wreg = rreg, wreg
         self.rname, self.wname = rname, wname
         self.errors: list[str] = []
@@ -208,6 +237,10 @@ class Resolver:
         self.seen: set[tuple[int, int]] = set()
 
     def _resolve(self, n: Any, reg: dict[str, Any]) -> Any:
+        """Follow `Ref`s through `reg` (falling back to a unique short-name match).
+
+        Returns the node unchanged when it cannot be resolved.
+        """
         hops = 0
         while isinstance(n, Ref) and hops < 50:
             target = reg.get(n.fullname)
@@ -222,6 +255,10 @@ class Resolver:
         return n
 
     def check(self, r: Any, w: Any, path: str) -> None:
+        """Apply Avro schema-resolution rules to reader `r` vs writer `w` at `path`.
+
+        Appends breaking problems to `errors` and logical-type changes to `warnings`.
+        """
         r, w = self._resolve(r, self.rreg), self._resolve(w, self.wreg)
         key = (id(r), id(w))
         if isinstance(r, Record) and isinstance(w, Record):
@@ -324,11 +361,13 @@ class Resolver:
         self.errors.append(f"{path}: type changed from {describe(w)} to {describe(r)}")
 
     def _names_match(self, r: Any, w: Any) -> bool:
+        """True if the reader type has the writer's short name or lists it as an alias."""
         if short(r.fullname) == short(w.fullname):
             return True
         return any(a == w.fullname or short(a) == short(w.fullname) for a in r.aliases)
 
     def _sub(self) -> Resolver:
+        """Fresh resolver for trying one union branch, sharing a copy of the visited set."""
         s = Resolver(self.rreg, self.wreg, self.rname, self.wname)
         s.seen = set(self.seen)
         return s
@@ -339,12 +378,18 @@ class Resolver:
 
 @SchemasCheck.adapter("avro")
 class AvroAdapter(SchemaAdapter):
+    """Schema adapter for Avro `.avsc` files using reader/writer resolution rules."""
+
     kind = "Avro"
     OPTIONS = {
         "paths": Opt(list, ["**/*.avsc"], "Globs for Avro schema files (.avsc JSON)", item_type=str),
     }
 
     def load(self, text: str, path: str) -> list[Definition]:
+        """Parse an .avsc file into definitions keyed by full name (or `file:<path>`).
+
+        A top-level list of named types yields one definition each; fingerprints ignore `doc`.
+        """
         try:
             js = json.loads(text)
         except json.JSONDecodeError as exc:
@@ -367,6 +412,7 @@ class AvroAdapter(SchemaAdapter):
         return [Definition(key, (node, p.named), _fp(js), label)]
 
     def build_side(self, index: dict[str, tuple[str, Definition]]) -> dict[str, Any]:
+        """Merge every file's named types into one registry so cross-file refs resolve."""
         reg: dict[str, Any] = {}
         for _f, d in index.values():
             for k, v in d.value[1].items():
@@ -374,6 +420,11 @@ class AvroAdapter(SchemaAdapter):
         return reg
 
     def compare(self, old, new, base_side, head_side, directions, mode):  # noqa: ANN001
+        """Resolve old vs new in both directions and report enforced failures.
+
+        Yields `incompatible-change` (HIGH) per broken direction and `logical-type-changed`
+        (MEDIUM) when a logical type differs.
+        """
         old_node, new_node = old.value[0], new.value[0]
         out: list[Issue] = []
         warnings: list[str] = []
@@ -404,10 +455,12 @@ class AvroAdapter(SchemaAdapter):
 
 
 def _fp(js: Any) -> str:
+    """Canonical JSON fingerprint of a schema with `doc` strings removed."""
     return json.dumps(_strip_doc(js), sort_keys=True)
 
 
 def _strip_doc(js: Any) -> Any:
+    """Copy of the JSON with every `doc` key removed, recursively."""
     if isinstance(js, dict):
         return {k: _strip_doc(v) for k, v in js.items() if k != "doc"}
     if isinstance(js, list):

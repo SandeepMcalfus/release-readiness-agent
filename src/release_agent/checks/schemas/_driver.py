@@ -19,11 +19,15 @@ DIRECTIONS = {
 
 
 class SchemaParseError(ValueError):
+    """Raised by an adapter when a schema file cannot be parsed (reported as `parse-error`)."""
+
     pass
 
 
 @dataclass
 class Issue:
+    """One compatibility problem returned by an adapter's `compare`, turned into a finding."""
+
     rule: str
     severity: str
     title: str
@@ -34,6 +38,8 @@ class Issue:
 
 @dataclass
 class Definition:
+    """A named schema unit from one file: stable key, parsed value and change fingerprint."""
+
     key: str
     value: Any
     fingerprint: str
@@ -41,25 +47,38 @@ class Definition:
 
 
 class SchemaAdapter(Adapter):
+    """Base for schema adapters: shared base-vs-head diffing in `run`, format hooks to override.
+
+    Subclasses implement `load` and `compare` (and optionally `build_side`).
+    """
+
     kind = "Schema"
     pair_renames = True
     deleted_severity = "HIGH"
 
     # -- adapter hooks --------------------------------------------------------
     def load(self, text: str, path: str) -> list[Definition]:  # pragma: no cover - interface
+        """Parse one schema file into its definitions; raise SchemaParseError if invalid."""
         raise NotImplementedError
 
     def build_side(self, index: dict[str, tuple[str, Definition]]) -> Any:
+        """Build per-side context passed to `compare` (default: the key -> definition index)."""
         return index
 
     def compare(
         self, old: Definition, new: Definition, base_side: Any, head_side: Any,
         directions: set[str], mode: str,
     ) -> list[Issue]:  # pragma: no cover - interface
+        """Compare a base definition with its head counterpart for the enforced directions."""
         raise NotImplementedError
 
     # -- driver ----------------------------------------------------------------
     def run(self, ctx: CheckContext) -> list:
+        """Parse touched schemas on both sides, pair definitions and report the differences.
+
+        Emits parse-error, schema-deleted, type-removed and schema-added findings itself, plus
+        the adapter's `compare` issues for changed pairs; without a baseline it only parses.
+        """
         mode = str(ctx.options.get("compatibility") or "BACKWARD").upper()
         if mode.endswith("_TRANSITIVE"):
             ctx.notes.append(
@@ -83,6 +102,11 @@ class SchemaAdapter(Adapter):
         failed_head: set[str] = set()
 
         def load_side(snapshot, files, side: str, report: bool) -> dict[str, list[Definition]]:
+            """Read and parse each file of one snapshot, keyed by path.
+
+            Caches the text for line lookup; with `report`, unparsable touched files become
+            parse-error findings.
+            """
             out: dict[str, list[Definition]] = {}
             for f in files:
                 text = snapshot.read_text(f)
@@ -113,6 +137,7 @@ class SchemaAdapter(Adapter):
         base_pf = load_side(ws.base, ws.base.glob(paths, exclude), "base", False)
 
         def index(pf: dict[str, list[Definition]]) -> dict[str, tuple[str, Definition]]:
+            """Map each definition key to (file, definition); first file in path order wins."""
             idx: dict[str, tuple[str, Definition]] = {}
             for f in sorted(pf):
                 for d in pf[f]:
@@ -154,6 +179,7 @@ class SchemaAdapter(Adapter):
             added = [a for a in added if a not in used]
 
         def line_for(side: str, f: str, d: Definition) -> int | None:
+            """Line number of the definition's label in the cached file text, if found."""
             return find_line(texts.get((side, f)), d.label)
 
         # Deleted / removed definitions

@@ -40,6 +40,7 @@ RELEVANT_TEXT = re.compile(
 
 
 def is_placeholder(value: Any) -> bool:
+    """True if value is a string containing a detemplated `{{ ... }}` placeholder."""
     return isinstance(value, str) and TEMPLATE_PLACEHOLDER in value
 
 
@@ -48,6 +49,8 @@ def is_placeholder(value: Any) -> bool:
 
 @dataclass
 class SecretRef:
+    """One remoteRef from an ExternalSecret: the store key to look up and where it came from."""
+
     key: str
     property: str | None
     version: str | None
@@ -62,6 +65,8 @@ class SecretRef:
 
 @dataclass
 class StoreInfo:
+    """A SecretStore / ClusterSecretStore: its provider and backend settings learned from it."""
+
     name: str
     kind: str
     provider: str | None  # gcpsm | aws | aws-ps | vault | other:<name>
@@ -71,6 +76,8 @@ class StoreInfo:
 
 @dataclass
 class WorkloadRef:
+    """A workload's reference to a Kubernetes Secret by name, and how it is consumed."""
+
     secret: str
     workload: str
     file: str
@@ -80,6 +87,8 @@ class WorkloadRef:
 
 @dataclass
 class PlainSecret:
+    """A plain Secret manifest with non-empty data/stringData committed to the repo."""
+
     name: str
     file: str
     line: int | None
@@ -87,6 +96,8 @@ class PlainSecret:
 
 @dataclass
 class ParsedManifest:
+    """Everything the secrets check extracted from one manifest file."""
+
     path: str
     refs: list[SecretRef] = field(default_factory=list)
     finds: list[tuple[str, str, int | None]] = field(default_factory=list)  # (es, desc, line)
@@ -107,6 +118,7 @@ _TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|`[^`]*`|\'[^\']*\'|\S+')
 
 
 def _literal(tok: str) -> Any:
+    """Parse a template literal (quoted string, int, bool); _UNRESOLVED if it is not one."""
     if (tok.startswith('"') and tok.endswith('"')) or (tok.startswith("`") and tok.endswith("`")):
         try:
             return json.loads(tok) if tok.startswith('"') else tok[1:-1]
@@ -122,6 +134,7 @@ def _literal(tok: str) -> Any:
 
 
 def _operand(tok: str, values: dict[str, Any]) -> Any:
+    """Value of a `.Values.x` / `$.Values.x` path or a literal; _UNRESOLVED if unknown."""
     for prefix in (".Values.", "$.Values."):
         if tok.startswith(prefix):
             v = get_path(values, tok[len(prefix) :], _UNRESOLVED)
@@ -161,6 +174,8 @@ def _apply(fn: str, args: list[Any], piped: Any) -> Any:
 
 
 class _Quoted(str):
+    """String produced by quote/squote; rendered as a JSON-quoted string."""
+
     pass
 
 
@@ -185,6 +200,11 @@ _CONTROL_WORDS = {
 
 
 def eval_expression(expr: str, values: dict[str, Any]) -> Any:
+    """Evaluate a simple `{{ ... }}` pipeline of .Values paths, literals and functions.
+
+    Returns _UNRESOLVED for comments, variables, control words, unknown functions or
+    non-scalar results.
+    """
     expr = expr.strip()
     if not expr or expr.startswith("/*"):
         return _UNRESOLVED
@@ -215,6 +235,7 @@ def render_template(text: str, values: dict[str, Any]) -> str:
     """Substitute every evaluable {{ ... }} with its value; leave the rest untouched."""
 
     def repl(m: re.Match[str]) -> str:
+        """Rendered text for one `{{ ... }}` match, or the original text if unresolved."""
         val = eval_expression(m.group(1), values)
         if val is _UNRESOLVED:
             return m.group(0)
@@ -259,12 +280,14 @@ def load_values(snapshot, root: str, files: list[str]) -> tuple[dict[str, Any], 
 
 
 def _str(v: Any) -> str | None:
+    """str(v), keeping None as None."""
     if v is None:
         return None
     return str(v)
 
 
 def _unresolved_text(value: str, mapping: dict[str, str]) -> str:
+    """Put the original template text back in place of detemplate placeholders."""
     out = value
     for k, orig in mapping.items():
         out = out.replace(k, orig)
@@ -272,6 +295,11 @@ def _unresolved_text(value: str, mapping: dict[str, str]) -> str:
 
 
 def parse_manifest(path: str, text: str) -> ParsedManifest:
+    """Parse a (possibly multi-doc or List) manifest into a ParsedManifest.
+
+    Collects ExternalSecret refs, stores, produced Secret names, plaintext Secrets and
+    workload references; invalid YAML is recorded in problems.
+    """
     pm = ParsedManifest(path)
     # Unrendered `{{ ... }}` can parse as a YAML flow mapping, so always detemplate first.
     cleaned, mapping = detemplate(text) if "{{" in text else (text, {})
@@ -322,6 +350,10 @@ def parse_manifest(path: str, text: str) -> ParsedManifest:
 def _parse_external_secret(
     pm: ParsedManifest, doc: dict, kind: str, name: str, text: str, mapping: dict[str, str]
 ) -> None:
+    """Add an (Cluster)ExternalSecret's data / dataFrom refs, finds and target to pm.
+
+    Entries without a remoteRef key are recorded as problems; generator refs are skipped.
+    """
     pm.external_secret_count += 1
     spec = doc.get("spec") if isinstance(doc.get("spec"), dict) else {}
     es_name = name
@@ -345,6 +377,7 @@ def _parse_external_secret(
     es_line = find_line(text, f"name: {name}")
 
     def add_ref(rr: dict, source: str, item_store: str | None, item_kind: str) -> None:
+        """Append a SecretRef for remoteRef rr, noting templated keys as unresolved."""
         key = rr.get("key")
         if key in (None, ""):
             pm.problems.append((f"{kind} {es_name}: {source} entry without remoteRef.key", es_line))
@@ -370,6 +403,7 @@ def _parse_external_secret(
         )
 
     def item_store(item: dict) -> tuple[str | None, str]:
+        """(store name, kind) for an item: its sourceRef.storeRef, else the spec's store."""
         sr = get_path(item, "sourceRef.storeRef")
         if isinstance(sr, dict) and sr.get("name") and not is_placeholder(sr.get("name")):
             pm.store_names_used.add(str(sr["name"]))
@@ -407,6 +441,7 @@ def _parse_external_secret(
 
 
 def _parse_store(doc: dict, kind: str, name: str, path: str) -> StoreInfo:
+    """StoreInfo for a SecretStore, with settings for the gcpsm, aws and vault providers."""
     provider = get_path(doc, "spec.provider")
     info = StoreInfo(name=name, kind=kind, provider=None, file=path)
     if not isinstance(provider, dict) or not provider:
@@ -415,6 +450,7 @@ def _parse_store(doc: dict, kind: str, name: str, path: str) -> StoreInfo:
     pconf = pconf if isinstance(pconf, dict) else {}
 
     def put(key: str, value: Any) -> None:
+        """Set info.settings[key] unless value is empty or templated."""
         if value not in (None, "") and not is_placeholder(value):
             info.settings[key] = str(value) if not isinstance(value, int) else value
 
@@ -440,6 +476,7 @@ def _parse_store(doc: dict, kind: str, name: str, path: str) -> StoreInfo:
 
 
 def _pod_spec(doc: dict, kind: str) -> dict | None:
+    """The pod spec of a workload (Pod, CronJob or template-based), or None."""
     if kind == "Pod":
         spec = doc.get("spec")
     elif kind == "CronJob":
@@ -450,12 +487,14 @@ def _pod_spec(doc: dict, kind: str) -> dict | None:
 
 
 def _parse_workload(pm: ParsedManifest, doc: dict, kind: str, name: str, text: str) -> None:
+    """Record Secret references from container env/envFrom and secret/projected volumes."""
     spec = _pod_spec(doc, kind)
     if not spec:
         return
     workload = f"{kind}/{name}"
 
     def add(secret: Any, how: str, optional: Any) -> None:
+        """Add a WorkloadRef unless the name is empty, templated or marked optional."""
         if not secret or is_placeholder(secret) or optional is True:
             return
         s = str(secret)

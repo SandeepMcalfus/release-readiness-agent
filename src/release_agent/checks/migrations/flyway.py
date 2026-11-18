@@ -55,6 +55,8 @@ _VERSION = re.compile(r"^\d+(?:[._]\d+)*$")
 
 @dataclass
 class Migration:
+    """A Flyway migration file parsed from its name: kind, version, description, group."""
+
     path: str
     kind: str  # "V" | "U" | "R"
     version: tuple[int, ...] | None
@@ -65,12 +67,14 @@ class Migration:
 
     @property
     def label(self) -> str:
+        """Short display name: "R__<description>" for repeatables, else "<kind><version>"."""
         if self.kind == "R":
             return f"R__{self.description}"
         return f"{self.kind}{self.version_str}"
 
 
 def normalize_version(raw: str) -> tuple[int, ...]:
+    """Parse "1_2_0" / "1.2.0" into an int tuple, dropping trailing zeros (so 1.2 == 1.2.0)."""
     parts = [int(p) for p in re.split(r"[._]", raw)]
     while len(parts) > 1 and parts[-1] == 0:
         parts.pop()
@@ -78,10 +82,15 @@ def normalize_version(raw: str) -> tuple[int, ...]:
 
 
 def version_display(v: tuple[int, ...]) -> str:
+    """Dotted string form of a normalized version tuple."""
     return ".".join(map(str, v))
 
 
 def location_globs(locations: list[str]) -> list[str]:
+    """Turn Flyway locations into include globs; globs pass through unchanged.
+
+    "classpath:x" matches x anywhere ("**/x/**"); "filesystem:x" and plain paths match "x/**".
+    """
     out = []
     for loc in locations:
         loc = str(loc).strip()
@@ -114,6 +123,8 @@ def group_key(path: str) -> str:
 
 
 class FlywayAdapter(Adapter):
+    """Migrations adapter for Flyway: file naming, versions and history edits between refs."""
+
     OPTIONS = {
         "locations": Opt(
             list,
@@ -172,6 +183,7 @@ class FlywayAdapter(Adapter):
         return None if is_java else "invalid"
 
     def _collect(self, snapshot, include, exclude):  # noqa: ANN001
+        """Parsed migrations and the paths with invalid migration names in a snapshot."""
         migrations: list[Migration] = []
         invalid: list[str] = []
         for p in filter_paths(snapshot.list_files(), include, exclude):
@@ -185,6 +197,11 @@ class FlywayAdapter(Adapter):
     # -- run -------------------------------------------------------------------
 
     def run(self, ctx: CheckContext) -> list[Finding]:
+        """Compare base and head migrations and report naming, history and SQL risk findings.
+
+        Covers invalid names, duplicates, out-of-order, modified/renamed/deleted migrations,
+        orphan undo files, low-traffic matches and risky DDL in new or changed migrations.
+        """
         o = self.options
         ws = ctx.workspace
         include = location_globs(o["locations"])
@@ -226,6 +243,7 @@ class FlywayAdapter(Adapter):
 
         # duplicates (per module/vendor group)
         def index(migs: list[Migration]):
+            """Group migrations by (group, kind, version) and repeatables by (group, desc)."""
             ver: dict[tuple[str, str, tuple[int, ...]], list[Migration]] = defaultdict(list)
             rep: dict[tuple[str, str], list[Migration]] = defaultdict(list)
             for m in migs:
@@ -277,6 +295,7 @@ class FlywayAdapter(Adapter):
         patterns = low_traffic_patterns(ctx)
 
         def content(snap, path: str) -> str:  # noqa: ANN001
+            """File text with BOM stripped and line endings normalized, for comparison."""
             t = snap.read_text(path) or ""
             return t.lstrip("﻿").replace("\r\n", "\n").replace("\r", "\n")
 

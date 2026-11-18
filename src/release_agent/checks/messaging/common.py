@@ -32,6 +32,8 @@ from ..configkeys.spring import (
 
 @dataclass
 class Ref:
+    """A topic/queue/exchange name referenced in code or config, with its source location."""
+
     kind: str  # topic | queue | exchange
     raw: str  # as written (may contain placeholders)
     file: str
@@ -42,15 +44,23 @@ class Ref:
 
 @dataclass
 class Declarations:
+    """Resources declared in broker files.
+
+    Holds names by kind (first file/line wins), names that could not be resolved, RabbitMQ
+    bindings, and the declaration files that were parsed.
+    """
+
     names: dict[str, dict[str, tuple[str, int | None]]] = field(default_factory=dict)
     unresolved: list[tuple[str, str, str, int | None]] = field(default_factory=list)
     bindings: list[dict[str, Any]] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
 
     def add(self, kind: str, name: str, file: str, line: int | None) -> None:
+        """Record a declared name of `kind`, keeping the first location if already present."""
         self.names.setdefault(kind, {}).setdefault(name, (file, line))
 
     def of(self, kind: str) -> dict[str, tuple[str, int | None]]:
+        """Declared names of `kind` mapped to their (file, line); empty if none."""
         return self.names.get(kind, {})
 
 
@@ -66,6 +76,7 @@ def load_docs_keep_templates(text: str) -> list[Any]:
     rx = re.compile(re.escape(TEMPLATE_PLACEHOLDER) + r"\d+__")
 
     def restore(v: Any) -> Any:
+        """Recursively put the original `{{ ... }}` text back in place of placeholders."""
         if isinstance(v, str):
             return rx.sub(lambda m: mapping.get(m.group(0), m.group(0)), v)
         if isinstance(v, list):
@@ -110,6 +121,7 @@ def balanced(text: str, open_idx: int) -> str:
 
 
 def split_args(s: str) -> list[str]:
+    """Split an argument list on top-level commas, respecting quotes and nested brackets."""
     out, depth, quote, cur = [], 0, None, []
     i = 0
     while i < len(s):
@@ -144,6 +156,7 @@ def split_args(s: str) -> list[str]:
 
 
 def literal(tok: str | None) -> str | None:
+    """Unquoted, unescaped value of a single string-literal token; None if not a literal."""
     if tok is None:
         return None
     m = _LITERAL.match(tok)
@@ -154,6 +167,7 @@ def literal(tok: str | None) -> str | None:
 
 
 def kwarg(args: list[str], name: str) -> str | None:
+    """Value of the `name=...` / `name: ...` argument in `args`, or None if absent."""
     for a in args:
         m = re.match(rf"^\s*{re.escape(name)}\s*[=:]\s*(?!=)(.*)$", a, re.S)
         if m:
@@ -162,6 +176,7 @@ def kwarg(args: list[str], name: str) -> str | None:
 
 
 def positional(args: list[str]) -> list[str]:
+    """Arguments that are not `identifier=value` keyword arguments."""
     return [a for a in args if not re.match(r"^\s*[A-Za-z_]\w*\s*=(?!=)", a)]
 
 
@@ -177,6 +192,7 @@ def collection_items(tok: str) -> list[str]:
 
 
 def line_at(text: str, offset: int) -> int:
+    """1-based line number of character `offset` in `text`."""
     return text.count("\n", 0, offset) + 1
 
 
@@ -189,6 +205,7 @@ _CONST_JS = re.compile(r"""\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*['"`](
 
 
 def constants(path: str, text: str) -> dict[str, str]:
+    """String constants defined in a source file (name -> value), using a per-language regex."""
     if path.endswith((".java", ".kt", ".scala", ".groovy", ".kts")):
         rx = _CONST_JVM
     elif path.endswith(".py"):
@@ -201,6 +218,10 @@ def constants(path: str, text: str) -> dict[str, str]:
 
 
 def resolve_token(tok: str | None, consts: dict[str, str]) -> str | None:
+    """Name a code token stands for: a string literal's value or a known constant's value.
+
+    Dotted identifiers are looked up by their last segment; anything else gives None.
+    """
     if tok is None:
         return None
     lit = literal(tok)
@@ -293,27 +314,39 @@ class BrokerAdapter(Adapter):
 
     # -- hooks ---------------------------------------------------------------
     def parse_declarations(self, path: str, text: str, decl: Declarations) -> None:
+        """Add the resources declared in one declaration file to `decl` (subclass hook)."""
         raise NotImplementedError
 
     def code_refs(self, path: str, text: str) -> list[Ref]:
+        """Resource references found in one source file (subclass hook)."""
         raise NotImplementedError
 
     def config_refs(self, ckey: str, value: Any) -> list[tuple[str, str]]:
+        """(kind, name) pairs referenced by one canonical Spring config key; none by default."""
         return []
 
     def validate_name(self, kind: str, name: str) -> str | None:
+        """Why `name` is not a valid broker name, or None if valid (no rules by default)."""
         return None
 
     def extra_issues(
         self, ctx, env, head: Declarations, base: Declarations, names
     ) -> list[Issue]:  # noqa: ANN001
+        """Adapter-specific issues for one environment; none by default."""
         return []
 
     def custom_kind(self) -> str:
+        """Kind assigned to names captured by user `code_patterns` (the first of KINDS)."""
         return self.KINDS[0]
 
     # -- run -----------------------------------------------------------------
     def run(self, ctx: CheckContext) -> list[Finding]:
+        """Compare declared resources with code/config references per environment.
+
+        Reports parse errors, missing declarations, unresolved/invalid/undeclared names,
+        declared resources removed while still used, and new declarations that are unused,
+        invalid or colliding, plus adapter-specific issues; skips when nothing relevant changed.
+        """
         o = self.options
         ws = ctx.workspace
         envs = list(ctx.environments) or [None]
@@ -325,6 +358,7 @@ class BrokerAdapter(Adapter):
         cfg_globs = o["config_files"]
 
         def decl_patterns(env) -> list[str]:  # noqa: ANN001
+            """Declaration globs with {env} expanded for `env`, or replaced by `*` without one."""
             return [env.expand(p) if env else p.replace("{env}", "*") for p in decl_globs]
 
         all_decl_patterns = sorted({p for e in envs for p in decl_patterns(e)})
@@ -341,6 +375,7 @@ class BrokerAdapter(Adapter):
 
         # ---- Spring properties per environment (for ${...} resolution)
         def props_for(snapshot, env) -> dict[str, Prop]:  # noqa: ANN001
+            """Merged Spring properties of all modules in `snapshot` for `env`'s profile."""
             loader = SpringLoader(snapshot, {})
             mods = discover_modules(snapshot.glob(cfg_globs, code_excl))
             out: dict[str, Prop] = {}
@@ -352,6 +387,11 @@ class BrokerAdapter(Adapter):
 
         # ---- declarations
         def declarations(snapshot, env, report: bool) -> Declarations:  # noqa: ANN001
+            """Parse `env`'s declaration files in `snapshot` and normalize their names.
+
+            Unresolvable names go to `unresolved`; when `report` is set, files that fail to
+            parse add a `parse-error` issue (once per file).
+            """
             d = Declarations()
             files = snapshot.glob(decl_patterns(env), decl_excl)
             if env is not None:
@@ -396,6 +436,7 @@ class BrokerAdapter(Adapter):
 
         # ---- code references
         def refs_in(snapshot, path: str) -> list[Ref]:  # noqa: ANN001
+            """References in one file: Spring config keys or code, plus custom pattern hits."""
             text = snapshot.read_text(path)
             if not text:
                 return []
@@ -472,6 +513,7 @@ class BrokerAdapter(Adapter):
         ignore = [*self.DEFAULT_IGNORE, *o["ignore"]]
 
         def ignored(name: str) -> bool:
+            """True if `name` matches a default or configured ignore glob."""
             return any(fnmatch.fnmatchcase(name, p) for p in ignore)
 
         for env in envs:
@@ -480,6 +522,7 @@ class BrokerAdapter(Adapter):
             hd, bd = head_decl[ename], base_decl[ename]
 
             def resolve(r: Ref) -> str | None:
+                """Reference name resolved for the current environment, or None."""
                 return normalize_name(r.raw, env, props)
 
             code_declared: dict[str, set[str]] = {}
@@ -501,6 +544,7 @@ class BrokerAdapter(Adapter):
                     used.setdefault(r.kind, {}).setdefault(n, r)
 
             def declared(kind: str, name: str) -> bool:
+                """True if `name` is declared in head declaration files or created by code."""
                 return name in hd.of(kind) or name in code_declared.get(kind, set())
 
             if not hd.files:
@@ -718,15 +762,19 @@ class BrokerAdapter(Adapter):
         return findings
 
     def undeclared_severity(self, kind: str) -> Severity:
+        """Severity of an `undeclared-<kind>` finding (HIGH by default)."""
         return Severity.HIGH
 
     def collision(self, kind: str, name: str, names: set[str]) -> str | None:
+        """Another declared name that `name` collides with, or None (no rule by default)."""
         return None
 
     def ok_summary(self, label: str) -> str:
+        """Check summary when nothing above INFO was found."""
         return f"Names match {label}"
 
     def _config_file_refs(self, path: str, text: str) -> list[Ref]:
+        """References from a Spring config file via `config_refs`; empty if it fails to parse."""
         out: list[Ref] = []
         try:
             docs = parse_spring_file(path, text)
@@ -740,6 +788,7 @@ class BrokerAdapter(Adapter):
 
 
 def _glob(path: str, pattern: str) -> bool:
+    """True if `path` matches the glob `pattern`."""
     from ...util.paths import glob_match
 
     return glob_match(pattern, path)

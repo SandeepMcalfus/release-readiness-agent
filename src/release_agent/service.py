@@ -24,6 +24,7 @@ log = logging.getLogger("release_agent")
 
 
 def _as_list(v: Any) -> list[str]:
+    """Normalise a payload value to a list of strings; strings are split on commas/whitespace."""
     if v is None or v == "":
         return []
     if isinstance(v, str):
@@ -32,13 +33,17 @@ def _as_list(v: Any) -> list[str]:
 
 
 def _truthy(v: Any) -> bool:
+    """Interpret a payload flag as a bool; strings like "1", "true", "yes", "on" count as True."""
     if isinstance(v, str):
         return v.strip().lower() in ("1", "true", "yes", "y", "on")
     return bool(v)
 
 
 def _safe(fn: Callable[[dict[str, Any]], dict[str, Any]]):
+    """Decorator that turns exceptions from an entry point into {"status": "error", ...} dicts."""
+
     def wrapper(payload: dict[str, Any] | None) -> dict[str, Any]:
+        """Call fn with a copy of the payload, returning an error dict instead of raising."""
         payload = dict(payload or {})
         try:
             return fn(payload)
@@ -60,6 +65,10 @@ class _RepoCheckout:
     """Use a local path, or clone a URL into a temp dir (full history, blobs on demand)."""
 
     def __init__(self, payload: dict[str, Any]):
+        """Read repo_path/repo, repo_url and checkout/head from the payload.
+
+        A URL given as repo_path or repo is treated as repo_url.
+        """
         self.path = payload.get("repo_path") or payload.get("repo") or "."
         self.url = payload.get("repo_url")
         if isinstance(self.path, str) and re.match(r"^(https?://|git@|ssh://)", self.path):
@@ -68,6 +77,7 @@ class _RepoCheckout:
         self._tmp: str | None = None
 
     def __enter__(self) -> Path:
+        """Return the local repo path, or clone the URL to a temp dir and check out the ref."""
         if not self.url:
             p = Path(self.path).expanduser().resolve()
             if not p.is_dir():
@@ -86,6 +96,7 @@ class _RepoCheckout:
         return dest
 
     def __exit__(self, *exc: Any) -> None:
+        """Delete the temporary clone, if one was made."""
         if self._tmp:
             shutil.rmtree(self._tmp, ignore_errors=True)
 
@@ -134,6 +145,10 @@ def release_check(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _change(payload: dict[str, Any], mode: str) -> dict[str, Any]:
+    """Shared body of change_plan/change_apply: load the template and run it in the given mode.
+
+    Returns the run summary as a dict and markdown, with status "ok" or "failed".
+    """
     from .change import ChangeRunner, ChangeSettings, load_template
 
     if payload.get("template_text"):

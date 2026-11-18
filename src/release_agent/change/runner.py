@@ -43,6 +43,8 @@ RISK_LABEL = "release-risk"
 
 @dataclass
 class ChangeSettings:
+    """Run-time options for a change run (plan/apply, push/PR, workspace, parallelism...)."""
+
     mode: str = "plan"                     # plan | apply
     push: bool = False
     open_pr: bool = False                  # implies push
@@ -60,6 +62,8 @@ class ChangeSettings:
 
 @dataclass
 class TargetResult:
+    """Outcome for one target repo: status, branch/commit, step outcomes, diff, risk and PR."""
+
     name: str
     source: str
     status: str = "failed"
@@ -81,6 +85,7 @@ class TargetResult:
     notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
+        """JSON-serialisable form of the result (the raw report object is omitted)."""
         return {
             "name": self.name, "source": self.source, "status": self.status,
             "branch": self.branch, "base_branch": self.base_branch, "base_sha": self.base_sha,
@@ -93,11 +98,14 @@ class TargetResult:
 
 
 def _jsonable(d: dict[str, Any]) -> dict[str, Any]:
+    """Copy of a dict with non-scalar values converted to strings, so it serialises to JSON."""
     return {k: v if isinstance(v, (str, int, float, bool, type(None))) else str(v) for k, v in d.items()}
 
 
 @dataclass
 class ChangeSummary:
+    """All target results of one change run, plus any run-level error."""
+
     template_id: str
     title: str
     mode: str
@@ -106,6 +114,11 @@ class ChangeSummary:
 
     @property
     def exit_code(self) -> int:
+        """Process exit code for the run.
+
+        2 on a run-level error, 1 if any target failed, was skipped for risk or hit the gate,
+        else 0.
+        """
         if self.error:
             return 2
         if any(r.status in ("failed", "skipped-risk") or r.gate_blocked for r in self.results):
@@ -113,17 +126,20 @@ class ChangeSummary:
         return 0
 
     def counts(self) -> dict[str, int]:
+        """Number of targets per status."""
         c: dict[str, int] = {}
         for r in self.results:
             c[r.status] = c.get(r.status, 0) + 1
         return c
 
     def to_dict(self) -> dict[str, Any]:
+        """JSON-serialisable summary including exit code, status counts and per-target results."""
         return {"template": self.template_id, "title": self.title, "mode": self.mode,
                 "error": self.error, "exit_code": self.exit_code, "counts": self.counts(),
                 "results": [r.to_dict() for r in self.results]}
 
     def to_markdown(self, *, include_diffs: bool = True) -> str:
+        """Markdown report: a per-repo status table, optionally followed by collapsible diffs."""
         lines = [f"## Change {self.template_id}: {self.title}", "",
                  f"Mode: **{self.mode}** · " + " · ".join(f"{k}: {v}" for k, v in sorted(self.counts().items()))]
         if self.error:
@@ -146,6 +162,7 @@ class ChangeSummary:
         return "\n".join(lines) + "\n"
 
     def to_text(self) -> str:
+        """Plain-text report with one line per target (status, risk counts, PR URL, message)."""
         out = [f"Change {self.template_id}: {self.title} [{self.mode}]"]
         if self.error:
             out.append(f"ERROR: {self.error}")
@@ -164,11 +181,16 @@ def _md_text(s: str | None) -> str:
 
 
 class TargetFailed(Exception):
+    """Processing of a single target failed; recorded as that target's "failed" status."""
+
     pass
 
 
 class ChangeRunner:
+    """Applies a change template to each of its targets and collects the results."""
+
     def __init__(self, template: ChangeTemplate, settings: ChangeSettings | None = None):
+        """Store the template and settings (defaults if None) and set up per-repo locks."""
         self.tpl = template
         self.s = settings or ChangeSettings()
         self._locks: dict[str, threading.Lock] = {}
@@ -176,6 +198,10 @@ class ChangeRunner:
 
     # ------------------------------------------------------------------ public
     def run(self) -> ChangeSummary:
+        """Validate settings, create the workspace and process every target (in parallel if set).
+
+        Validation or workspace errors are returned as `summary.error`, not raised.
+        """
         summary = ChangeSummary(self.tpl.id, self.tpl.title, self.s.mode)
         try:
             targets = self._validate()
@@ -197,6 +223,10 @@ class ChangeRunner:
 
     # ------------------------------------------------------------------ validation
     def _validate(self) -> list[Target]:
+        """Check the settings and return the targets to process (filtered by `only_targets`).
+
+        `open_pr` turns on `push`; raises ConfigError for invalid combinations or names.
+        """
         s = self.s
         if s.mode not in ("plan", "apply"):
             raise ConfigError(f"mode must be 'plan' or 'apply', got {s.mode!r}")
@@ -219,11 +249,16 @@ class ChangeRunner:
         return targets
 
     def _lock(self, key: str) -> threading.Lock:
+        """Lock for one repository, so parallel targets never share a repo at the same time."""
         with self._locks_guard:
             return self._locks.setdefault(key, threading.Lock())
 
     # ------------------------------------------------------------------ per target
     def _run_target(self, target: Target) -> TargetResult:
+        """Resolve, branch and apply one target; any exception becomes a "failed" result.
+
+        The worktree is removed afterwards unless `keep_worktrees` is set.
+        """
         res = TargetResult(target.name, redact(target.source))
         key = target.path or target.repo or target.name
         with self._lock(key):
@@ -249,6 +284,11 @@ class ChangeRunner:
 
     # Step 0: get a repository ------------------------------------------------
     def _resolve_repo(self, target: Target, res: TargetResult) -> GitRepo:
+        """Git repo for a target: the local checkout, or a cached clone of the remote.
+
+        Local repos must have commits and be clean (unless `allow_dirty`); remote caches under
+        `<workspace>/_clones` are fetched if present, otherwise cloned fresh.
+        """
         if target.path:
             p = Path(target.path)
             if not p.is_dir():
@@ -291,6 +331,11 @@ class ChangeRunner:
 
     # Step 1: Branch -------------------------------------------------------------
     def _branch(self, target: Target, git: GitRepo, res: TargetResult) -> Path:
+        """Resolve the base branch, render the change branch name and create a worktree for it.
+
+        Refuses an existing branch unless `reuse_branch`. Plan mode uses a detached worktree;
+        apply mode checks out or creates the branch. Returns the worktree path.
+        """
         has_origin = git.remote_url("origin") is not None
         base_branch = target.base_branch or self.tpl.base_branch or git.default_branch()
         if not base_branch:
@@ -351,6 +396,11 @@ class ChangeRunner:
 
     # Steps 2-4: Apply, Adapt, Check & PR ------------------------------------------
     def _apply(self, target: Target, git: GitRepo, wt: Path, res: TargetResult) -> None:
+        """Detect facts, apply the steps, stage and diff; then check, commit, push and open a PR.
+
+        Plan mode stops after the risk check; apply mode commits, honours `on_risk: skip`, and
+        pushes / opens a PR only when the settings ask for it. Sets `res.status` throughout.
+        """
         wgit = GitRepo(wt)
         facts = detect_facts(wt, detectors=self.tpl.detect, git=wgit)
         res.facts = facts
@@ -416,6 +466,11 @@ class ChangeRunner:
             self._open_pr(git, res, variables)
 
     def _check(self, wt: Path, res: TargetResult, variables: dict[str, Any]) -> None:
+        """Run the release-readiness risk check on the worktree against the base commit.
+
+        Uses the repo's release-agent.yaml or the fallback config; records risk counts, gate
+        state and a markdown report on `res`. Skips with a note if no config or the check fails.
+        """
         if not self.s.check:
             res.notes.append("check mode skipped (check disabled)")
             return
@@ -442,6 +497,7 @@ class ChangeRunner:
         res.report_markdown = _render_markdown(report)
 
     def _push(self, wgit: GitRepo, res: TargetResult) -> None:
+        """Push HEAD to the change branch on origin (`--force-with-lease` only when reusing)."""
         if wgit.remote_url("origin") is None:
             raise TargetFailed("cannot push: repository has no 'origin' remote")
         args = ["push", "-u", "origin", f"HEAD:refs/heads/{res.branch}"]
@@ -453,6 +509,11 @@ class ChangeRunner:
         res.status = "pushed"
 
     def _open_pr(self, git: GitRepo, res: TargetResult, variables: dict[str, Any]) -> None:
+        """Open a PR for the branch, or update the existing open one, with the risk report.
+
+        Adds the release-risk label when the threshold is reached, and opens as a draft when
+        the template asks for it or `on_risk` is open_draft and the threshold was reached.
+        """
         host = host_for_remote(git.remote_url("origin"), kind=self.tpl.host_kind,
                                api_url=self.tpl.host_api_url)
         title = render_str(self.tpl.pr.title, variables, "pr.title")
@@ -484,6 +545,11 @@ class ChangeRunner:
     # ------------------------------------------------------------------ helpers
     def _variables(self, target: Target, git: GitRepo, res: TargetResult,
                    facts: dict[str, Any]) -> dict[str, Any]:
+        """Template variables for a target.
+
+        Later sources win: detected facts, built-ins (repo_name, base_branch, id, date...),
+        template variables, target vars, then command-line vars.
+        """
         v: dict[str, Any] = {}
         v.update({k: val for k, val in facts.items()})
         v.update({
@@ -500,6 +566,7 @@ class ChangeRunner:
         return v
 
     def _clear_stale(self, git: GitRepo, wt: Path) -> None:
+        """Prune worktrees and remove any leftover worktree directory at `wt` from earlier runs."""
         git.run("worktree", "prune", check=False)
         if wt.exists():
             git.run("worktree", "remove", "--force", str(wt), check=False)
@@ -508,6 +575,7 @@ class ChangeRunner:
             git.run("worktree", "prune", check=False)
 
     def _remove_worktree(self, git: GitRepo, wt: Path, res: TargetResult) -> None:
+        """Remove the target's worktree and prune; a failure is only noted on the result."""
         try:
             git.run("worktree", "remove", "--force", str(wt), check=False)
             if wt.exists():
@@ -518,6 +586,7 @@ class ChangeRunner:
 
 
 def _render_markdown(report: Any) -> str:
+    """Markdown risk report for a PR body; falls back to a minimal findings table on error."""
     try:
         from ..report import render  # provided by the report package
 
@@ -532,8 +601,10 @@ def _render_markdown(report: Any) -> str:
 
 
 def _short_hash(s: str) -> str:
+    """First 8 hex chars of the SHA-1 of a string (used to name clone/worktree dirs)."""
     return hashlib.sha1(s.encode("utf-8")).hexdigest()[:8]
 
 
 def _env() -> dict[str, str]:
+    """Copy of the current process environment."""
     return dict(os.environ)

@@ -44,6 +44,10 @@ def large_table_match(ctx, table: str | None) -> str | None:  # noqa: ANN001
 
 
 def _escalate(ctx, r: SqlRisk) -> SqlRisk:  # noqa: ANN001
+    """Raise a size-sensitive or table-scanning risk to HIGH when its table is a large table.
+
+    Returns `r` unchanged if it is already HIGH, not size-sensitive, or the table isn't listed.
+    """
     if r.severity >= Severity.HIGH or not (r.rule in _SIZE_SENSITIVE_RULES or r.scans):
         return r
     hit = large_table_match(ctx, r.table)
@@ -112,6 +116,7 @@ def risks_to_findings(
 
 
 def low_traffic_patterns(ctx) -> list[re.Pattern]:  # noqa: ANN001
+    """Compiled regexes for the project's rules.low_traffic patterns."""
     return compile_patterns(ctx.project.low_traffic_patterns)
 
 
@@ -131,6 +136,10 @@ def low_traffic_finding(
     file: str | None,
     line: int | None,
 ) -> Finding | None:
+    """HIGH "low-traffic" finding if any of `values` matches a low-traffic pattern, else None.
+
+    `kind` names what was matched (e.g. changeset, migration) and goes into the title.
+    """
     hit = first_match(patterns, *values)
     if not hit:
         return None

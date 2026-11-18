@@ -99,6 +99,8 @@ ON_RISK = ("open_draft", "open", "skip")
 
 @dataclass
 class Step:
+    """One validated template step: action, its parameters and common step options."""
+
     index: int
     action: str
     params: dict[str, Any]
@@ -110,11 +112,14 @@ class Step:
 
     @property
     def label(self) -> str:
+        """Human-readable step reference for messages, e.g. "step 2 (create_file)"."""
         return f"step {self.index + 1} ({self.name or self.action})"
 
 
 @dataclass
 class Target:
+    """A repo the change is applied to: a remote clone URL or a local path, plus overrides."""
+
     name: str
     repo: str | None = None   # clone URL
     path: str | None = None   # local directory (absolute after loading)
@@ -123,11 +128,14 @@ class Target:
 
     @property
     def source(self) -> str:
+        """The clone URL or local path this target refers to."""
         return self.repo or self.path or ""
 
 
 @dataclass
 class Detector:
+    """A custom fact: regex group searched in files matching the globs, with a default."""
+
     name: str
     files: list[str]
     regex: re.Pattern[str]
@@ -137,6 +145,8 @@ class Detector:
 
 @dataclass
 class PrSpec:
+    """Pull request settings: templated title and body, labels, draft flag and reviewers."""
+
     title: str = "{{ id }}: {{ title }}"
     body: str = "{{ description | default('') }}"
     labels: list[str] = field(default_factory=list)
@@ -146,6 +156,8 @@ class PrSpec:
 
 @dataclass
 class ChangeTemplate:
+    """A parsed and validated change template (see the module docstring for the schema)."""
+
     id: str
     title: str
     steps: list[Step]
@@ -166,6 +178,7 @@ class ChangeTemplate:
     source: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """Short JSON-serialisable overview: id, title, branches, target and step names."""
         return {
             "id": self.id, "title": self.title, "description": self.description,
             "branch": self.branch, "base_branch": self.base_branch,
@@ -176,10 +189,12 @@ class ChangeTemplate:
 
 
 def _err(where: str, msg: str) -> TemplateError:
+    """TemplateError prefixed with the location in the template."""
     return TemplateError(f"{where}: {msg}")
 
 
 def _unknown(keys: set[str], allowed: set[str], where: str) -> None:
+    """Raise TemplateError for keys not in `allowed`, with "did you mean" suggestions."""
     extra = sorted(keys - allowed)
     if extra:
         parts = []
@@ -190,12 +205,14 @@ def _unknown(keys: set[str], allowed: set[str], where: str) -> None:
 
 
 def _bool(v: Any, where: str, key: str) -> bool:
+    """Return `v` if it is a real bool, else raise TemplateError (no truthy coercion)."""
     if isinstance(v, bool):
         return v
     raise _err(where, f"{key!r} must be true or false")
 
 
 def _str_list(v: Any, where: str, key: str) -> list[str]:
+    """Accept None, a string/int or a list of them and return a list of strings."""
     if v is None:
         return []
     if isinstance(v, (str, int)):
@@ -206,6 +223,7 @@ def _str_list(v: Any, where: str, key: str) -> list[str]:
 
 
 def _cond(v: Any, where: str, key: str) -> dict[str, Any]:
+    """Validate a `when`/`unless` condition: None gives {}, else a non-empty mapping."""
     if v is None:
         return {}
     if not isinstance(v, dict) or not v:
@@ -215,6 +233,11 @@ def _cond(v: Any, where: str, key: str) -> dict[str, Any]:
 
 def load_template(path: str | os.PathLike[str] | None = None, *, text: str | None = None,
                   base_dir: str | os.PathLike[str] | None = None) -> ChangeTemplate:
+    """Load a change template from a YAML file or from `text`, and validate it.
+
+    Relative paths in the template resolve against `base_dir`, which defaults to the
+    template file's directory (or the current directory for `text`).
+    """
     source = None
     if text is None:
         if path is None:
@@ -238,6 +261,10 @@ def load_template(path: str | os.PathLike[str] | None = None, *, text: str | Non
 
 
 def parse_template(raw: dict[str, Any], *, base_dir: Path, source: str | None = None) -> ChangeTemplate:
+    """Validate an already-loaded template mapping and build a ChangeTemplate.
+
+    Raises TemplateError on unknown keys, missing id/title or invalid pr/host/targets/steps.
+    """
     where = source or "template"
     _unknown(set(raw), TOP_KEYS, where)
     tid = raw.get("id")
@@ -296,11 +323,16 @@ def parse_template(raw: dict[str, Any], *, base_dir: Path, source: str | None = 
 
 
 def _looks_remote(s: str) -> bool:
+    """True if a target string looks like a git URL (scheme:// or scp-style user@host:path)."""
     return bool(re.match(r"^[A-Za-z][\w.+-]*://", s)) or bool(
         re.match(r"^[^@/\s]+@[^:/\s]+:", s))
 
 
 def _parse_targets(raw: dict[str, Any], base_dir: Path, where: str) -> list[Target]:
+    """Build targets from `targets` and/or `targets_file` (YAML list or one URL/path per line).
+
+    Local paths become absolute; names default from the URL/path and must be unique.
+    """
     items: list[Any] = []
     if raw.get("targets") is not None:
         if not isinstance(raw["targets"], list):
@@ -360,6 +392,7 @@ def _parse_targets(raw: dict[str, Any], base_dir: Path, where: str) -> list[Targ
 
 
 def _default_name(src: str) -> str:
+    """Target name derived from the last URL/path component, without `.git`, sanitised."""
     s = src.rstrip("/").rstrip("\\")
     if s.endswith(".git"):
         s = s[:-4]
@@ -368,6 +401,11 @@ def _default_name(src: str) -> str:
 
 
 def _parse_steps(value: Any, where: str, allow_commands: bool) -> list[Step]:
+    """Validate the `steps` list and build Step objects.
+
+    Checks the action and its keys, boolean/count/timeout types and static regexes, and
+    rejects `run` steps unless `allow_commands` is set.
+    """
     if not isinstance(value, list) or not value:
         raise _err(where, "'steps' must be a non-empty list")
     steps = []
@@ -423,6 +461,7 @@ def _parse_steps(value: Any, where: str, allow_commands: bool) -> list[Step]:
 
 
 def _parse_detect(value: Any, where: str) -> list[Detector]:
+    """Build custom fact detectors from the `detect` mapping, compiling and checking regexes."""
     if value is None:
         return []
     if not isinstance(value, dict):

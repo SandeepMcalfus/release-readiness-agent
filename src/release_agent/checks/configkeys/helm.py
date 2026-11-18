@@ -36,6 +36,8 @@ _REQUIRED = re.compile(r"\brequired\b")
 
 @dataclass
 class TemplateRef:
+    """A `.Values.x.y` reference in a chart template, with its guard/`required` status."""
+
     path: str  # dotted, without leading "Values."
     file: str
     line: int
@@ -45,6 +47,8 @@ class TemplateRef:
 
 @dataclass
 class Chart:
+    """A chart dir with its default and per-environment values at base and head."""
+
     dir: str
     defaults_file: str
     head_defaults: dict = field(default_factory=dict)
@@ -56,6 +60,11 @@ class Chart:
 
 
 def parse_template_refs(path: str, text: str) -> list[TemplateRef]:
+    """All `.Values` references in a template, one per action and path.
+
+    A ref is guarded when its action uses default/coalesce/... or is (under) an
+    if/with/range condition; `required` refs are never treated as guarded.
+    """
     raw: list[tuple[str, int, bool, bool]] = []
     guard_prefixes: set[str] = set()
     for m in _ACTION.finditer(text):
@@ -80,6 +89,8 @@ def parse_template_refs(path: str, text: str) -> list[TemplateRef]:
 
 @ConfigCheck.adapter("helm-values")
 class HelmValuesAdapter(Adapter):
+    """`helm-values` adapter: chart values.yaml defaults vs per-environment values files."""
+
     OPTIONS = {
         "defaults": Opt(
             list, ["**/values.yaml", "**/values.yml"], "chart default values files", item_type=str
@@ -115,6 +126,11 @@ class HelmValuesAdapter(Adapter):
     }
 
     def run(self, ctx: CheckContext) -> list[Finding]:
+        """Load every chart's values per environment and check charts touched by the change.
+
+        Sub-charts inherit their parent's `<name>` and `global` values. Unparseable files
+        become parse-error findings; skips when no chart was touched.
+        """
         o = self.options
         if not ctx.environments:
             return no_environments(ctx)
@@ -144,6 +160,7 @@ class HelmValuesAdapter(Adapter):
         parse_errors: set[str] = set()
 
         def load(snapshot, path: str, report: bool) -> dict:
+            """Values mapping of a file, or {} on bad YAML (with a parse-error if report)."""
             try:
                 return load_yaml_mapping(snapshot.read_text(path))
             except ValueError as exc:
@@ -193,6 +210,7 @@ class HelmValuesAdapter(Adapter):
                 }
 
                 def overlay(vals: dict, pvals: dict) -> dict:
+                    """Merge the parent's `<sub>` section and `global` values over vals."""
                     extra = {}
                     if isinstance(pvals.get(sub), dict):
                         extra = dict(pvals[sub])
@@ -250,6 +268,10 @@ class HelmValuesAdapter(Adapter):
     def _check_chart(
         self, ctx, ch: Chart, is_placeholder, ignore, changed
     ) -> list[Issue]:  # noqa: ANN001
+        """Issues for one chart: env-file-missing, placeholder-not-overridden, env-drift.
+
+        Also runs the template reference checks when `check_templates` is on.
+        """
         o = self.options
         ws = ctx.workspace
         envs = [e.name for e in ctx.environments]
@@ -257,6 +279,7 @@ class HelmValuesAdapter(Adapter):
         head_text_cache: dict[str, str | None] = {}
 
         def text(path: str) -> str | None:
+            """Head content of path, cached per chart."""
             if path not in head_text_cache:
                 head_text_cache[path] = ws.head.read_text(path)
             return head_text_cache[path]
@@ -346,6 +369,11 @@ class HelmValuesAdapter(Adapter):
     def _check_templates(
         self, ctx, ch: Chart, merged_head, changed, text
     ) -> list[Issue]:  # noqa: ANN001
+        """Unguarded `.Values` refs in the chart's templates that some environment lacks.
+
+        Yields removed-key-referenced (HIGH) when the key was dropped from values.yaml,
+        else unresolved-template-value for changed templates (HIGH if `required`).
+        """
         o = self.options
         ws = ctx.workspace
         envs = [e.name for e in ctx.environments]

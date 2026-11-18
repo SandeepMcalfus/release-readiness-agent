@@ -12,6 +12,11 @@ COMPAT_MODES = (
 
 @register_check
 class SchemasCheck(Check):
+    """Check that flags schema changes breaking producers or consumers.
+
+    Adapters (avro, protobuf, json-schema) do the format-specific work; the `compatibility`
+    option picks which directions (BACKWARD / FORWARD / FULL / NONE) are enforced.
+    """
     name = "schemas"
     title = "Schema changes"
     description = "Detects schema changes that may break producers or consumers."

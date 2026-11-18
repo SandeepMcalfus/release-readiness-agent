@@ -72,6 +72,8 @@ EVENT_DEFS = {
 
 @dataclass
 class Node:
+    """A flow node of a process: type, label, wait-state flag, event kinds and implementation."""
+
     id: str
     type: str
     name: str | None
@@ -82,6 +84,8 @@ class Node:
 
 @dataclass
 class Process:
+    """A parsed process definition: canonical structure, nodes, message/signal names, location."""
+
     id: str
     name: str | None
     file: str
@@ -107,10 +111,12 @@ def _canonical(el: ET.Element) -> str:
 
 
 def _strip_id(canonical: str, pid: str) -> str:
+    """Canonical form with the process id masked, so a renamed process compares equal."""
     return canonical.replace(repr(("id", pid)), "('id', '*')", 1)
 
 
 def _is_zeebe(root: ET.Element) -> bool:
+    """True for Camunda 8/Zeebe models (by executionPlatform or any taskDefinition element)."""
     platform = (attr(root, "executionPlatform") or "").lower()
     if "cloud" in platform or "zeebe" in platform or "camunda 8" in platform:
         return True
@@ -118,6 +124,7 @@ def _is_zeebe(root: ET.Element) -> bool:
 
 
 def _task_impl(el: ET.Element) -> str | None:
+    """Task implementation as `key=value`: class/delegate/expression, external topic or job type."""
     for k in ("class", "delegateExpression", "expression"):
         v = attr(el, k)
         if v:
@@ -134,6 +141,11 @@ def _task_impl(el: ET.Element) -> str | None:
 
 
 def _collect_nodes(proc_el: ET.Element, zeebe: bool, extra_wait: set[str]) -> dict[str, Node]:
+    """Flow nodes of a process by id, each flagged as a wait state or not.
+
+    Wait states: WAIT_STATE_TYPES, configured extras, job tasks on Zeebe/async/external,
+    async elements, and join gateways with more than one incoming flow.
+    """
     incoming: dict[str, int] = {}
     for sf in iter_local(proc_el, "sequenceFlow"):
         tgt = attr(sf, "targetRef")
@@ -164,6 +176,10 @@ def _collect_nodes(proc_el: ET.Element, zeebe: bool, extra_wait: set[str]) -> di
 
 
 def parse_bpmn(text: str, path: str, extra_wait: set[str]) -> list[Process]:
+    """Parse a BPMN file into its processes; raises XmlError on a bad root or id-less process.
+
+    Message names include Zeebe correlation keys, since those are part of the message contract.
+    """
     root = parse(text)
     if local(root.tag) not in ("definitions", "process"):
         raise XmlError(f"root element is <{local(root.tag)}>, expected <definitions>")
@@ -210,6 +226,8 @@ def parse_bpmn(text: str, path: str, extra_wait: set[str]) -> list[Process]:
 
 @WorkflowsCheck.adapter("bpmn")
 class BpmnAdapter(Adapter):
+    """Compares BPMN process definitions between base and head for in-flight instance impact."""
+
     OPTIONS = {
         "paths": Opt(list, list(DEFAULT_PATHS), "Globs for BPMN files", item_type=str),
         "migration_plans": Opt(
@@ -226,6 +244,12 @@ class BpmnAdapter(Adapter):
     }
 
     def run(self, ctx: CheckContext) -> list:
+        """Findings for BPMN files touched by the change.
+
+        Reports parse errors, duplicate ids, renamed/deleted/added processes, per-process
+        changes (see `_compare`) and cosmetic-only edits; a matching migration plan downgrades
+        a process's findings to INFO. Without a baseline only structural problems are checked.
+        """
         o = self.options
         paths = o["paths"]
         exclude = [*ctx.exclude, *(ctx.options.get("exclude") or [])]
@@ -245,6 +269,10 @@ class BpmnAdapter(Adapter):
         failed_head: set[str] = set()
 
         def load(snapshot, files, report_errors: bool) -> dict[str, list[Process]]:
+            """Parse `files` from `snapshot` into processes per file.
+
+            With `report_errors`, failures are remembered and touched ones get a `parse-error`.
+            """
             out: dict[str, list[Process]] = {}
             for f in files:
                 text = snapshot.read_text(f)
@@ -309,6 +337,7 @@ class BpmnAdapter(Adapter):
         proc_findings: dict[str, list] = {}
 
         def add(pid: str, f) -> None:  # noqa: ANN001
+            """Collect finding `f` under process `pid` (for later migration-plan downgrade)."""
             proc_findings.setdefault(pid, []).append(f)
 
         removed = sorted(in_scope_base - set(head_first))
@@ -396,6 +425,7 @@ class BpmnAdapter(Adapter):
     # ------------------------------------------------------------------ helpers
 
     def _plans(self, ctx: CheckContext, exclude: list[str]) -> dict[str, str]:
+        """Text of migration-plan documents changed in this release, keyed by path."""
         globs = self.options["migration_plans"]
         out = {}
         if not globs:
@@ -410,6 +440,11 @@ class BpmnAdapter(Adapter):
         return out
 
     def _compare(self, ctx: CheckContext, bp: Process, hp: Process, *, renamed: bool) -> list:
+        """Findings for one process between base (`bp`) and head (`hp`); none if cosmetic only.
+
+        Rules: definition-changed, wait-state-removed, task-type-changed, message-changed and,
+        when required, version-tag-unchanged.
+        """
         out = []
         # canonical ignores DI, labels and documentation: equal means cosmetic only.
         structural = _strip_id(bp.canonical, bp.id) != _strip_id(hp.canonical, hp.id)

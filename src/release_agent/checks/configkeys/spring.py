@@ -63,15 +63,19 @@ def canon(key: str) -> str:
 
 
 def env_var_to_canon(name: str) -> str:
+    """Canonical property key an env var binds to (MY_APP_URL -> my.app.url)."""
     return canon(name.lower().replace("_", "."))
 
 
 def canon_to_env_var(key: str) -> str:
+    """Env var name that would set a property (my-app.urls[0] -> MYAPP_URLS_0)."""
     return re.sub(r"[.\[\]]+", "_", key.replace("-", "")).strip("_").upper()
 
 
 @dataclass
 class SpringDoc:
+    """One document of a Spring config file: its properties and profile activation, if any."""
+
     file: str
     props: list[tuple[str, Any, int | None]]  # key, value, line
     activation: Any = None
@@ -79,6 +83,8 @@ class SpringDoc:
 
 @dataclass
 class Prop:
+    """A resolved property: original key, value and where it was defined."""
+
     key: str
     value: Any
     file: str
@@ -87,6 +93,8 @@ class Prop:
 
 @dataclass
 class Placeholder:
+    """A `${key:default}` reference found in a property value."""
+
     key: str
     default: str | None
     file: str
@@ -96,14 +104,18 @@ class Placeholder:
 
 @dataclass
 class SpringModule:
+    """A directory's application/bootstrap config files: base files and per-profile files."""
+
     dir: str
     base: list[str] = field(default_factory=list)  # application.yml, ...
     profiles: dict[str, list[str]] = field(default_factory=dict)  # profile -> files
 
 
 def _ordered(files: list[str]) -> list[str]:
+    """Sort config files in load order, so later files override earlier ones."""
     # yml before properties so properties win (Spring precedence); bootstrap before application.
     def key(f: str) -> tuple[int, int]:
+        """Sort key: bootstrap first, then YAML before .properties."""
         b = posixpath.basename(f)
         return (0 if b.startswith("bootstrap") else 1, 1 if f.endswith(".properties") else 0)
 
@@ -111,6 +123,7 @@ def _ordered(files: list[str]) -> list[str]:
 
 
 def discover_modules(files: list[str]) -> dict[str, SpringModule]:
+    """Group application/bootstrap[-profile] config files into modules keyed by directory."""
     mods: dict[str, SpringModule] = {}
     for f in files:
         base = posixpath.basename(f)
@@ -132,6 +145,10 @@ def discover_modules(files: list[str]) -> dict[str, SpringModule]:
 
 
 def parse_properties(text: str) -> list[list[tuple[str, str, int]]]:
+    """Parse a .properties file into documents of (key, value, line).
+
+    Handles `#---`/`!---` document separators, comments, line continuations and escapes.
+    """
     docs: list[list[tuple[str, str, int]]] = [[]]
     lines = text.splitlines()
     i = 0
@@ -159,6 +176,7 @@ def parse_properties(text: str) -> list[list[tuple[str, str, int]]]:
 
 
 def _continues(s: str) -> bool:
+    """True if the line ends in an odd number of backslashes (a line continuation)."""
     n = len(s) - len(s.rstrip("\\"))
     return n % 2 == 1
 
@@ -185,6 +203,10 @@ def parse_spring_file(path: str, text: str) -> list[SpringDoc]:
 
 
 def _activation(cflat: dict[str, Any], raw: dict | None = None) -> Any:
+    """Profile expression a document is activated on, or None if it always applies.
+
+    Reads spring.config.activate.on-profile, falling back to legacy `spring.profiles`.
+    """
     if "spring.config.activate.onprofile" in cflat:
         return cflat["spring.config.activate.onprofile"]
     # legacy `spring.profiles: prod` (but not the spring.profiles.* sub-keys)
@@ -200,6 +222,7 @@ def _activation(cflat: dict[str, Any], raw: dict | None = None) -> Any:
 
 
 def profile_matches(expr: Any, active: list[str]) -> bool:
+    """True if a profile expression (a list, `|`/`,` alternatives, `&`, `!`) matches active."""
     if expr is None:
         return True
     if isinstance(expr, list):
@@ -219,6 +242,7 @@ def profile_matches(expr: Any, active: list[str]) -> bool:
 
 
 def _as_list(v: Any) -> list[str]:
+    """Non-empty stripped strings from a list or a comma-separated value."""
     if v is None:
         return []
     if isinstance(v, list):
@@ -228,6 +252,8 @@ def _as_list(v: Any) -> list[str]:
 
 @dataclass
 class LoadedConfig:
+    """Effective config of a module for a profile list: properties and ${...} references."""
+
     props: dict[str, Prop] = field(default_factory=dict)  # canonical -> Prop
     placeholders: dict[str, Placeholder] = field(default_factory=dict)  # key -> first occurrence
     profiles: list[str] = field(default_factory=list)
@@ -238,11 +264,13 @@ class SpringLoader:
     """Caches parsed files per snapshot; resolves active config per profile list."""
 
     def __init__(self, snapshot, errors: dict[str, str] | None = None):  # noqa: ANN001
+        """Read from snapshot; parse errors are recorded into errors (path -> message)."""
         self.snapshot = snapshot
         self.errors = errors if errors is not None else {}
         self._docs: dict[str, list[SpringDoc]] = {}
 
     def docs(self, path: str) -> list[SpringDoc]:
+        """Parsed documents of a file (cached); [] if it is missing or fails to parse."""
         if path not in self._docs:
             text = self.snapshot.read_text(path)
             if text is None:
@@ -256,6 +284,10 @@ class SpringLoader:
         return self._docs[path]
 
     def active_profiles(self, mod: SpringModule, profiles: list[str]) -> list[str]:
+        """Expand profiles with spring.profiles.include and spring.profiles.group.* entries.
+
+        Only unconditional documents of the module's base files are consulted.
+        """
         groups: dict[str, list[str]] = {}
         includes: list[str] = []
         for f in mod.base:
@@ -273,6 +305,7 @@ class SpringLoader:
         out: list[str] = []
 
         def add(p: str, depth: int = 0) -> None:
+            """Append profile p once, then recursively the members of its group."""
             if p in out or depth > 10:
                 return
             out.append(p)
@@ -286,6 +319,10 @@ class SpringLoader:
         return out
 
     def load(self, mod: SpringModule, profiles: list[str]) -> LoadedConfig:
+        """Effective config for the profiles: base then profile files, later keys winning.
+
+        Documents whose activation does not match are skipped; ${...} refs are recorded.
+        """
         active = self.active_profiles(mod, profiles)
         lc = LoadedConfig(profiles=active)
         files = list(mod.base)
@@ -309,6 +346,7 @@ class SpringLoader:
 
 
 def is_defined(key: str, props: dict[str, Prop], env_vars: set[str]) -> bool:
+    """True if a key is set by an env var, a property (relaxed binding) or a child property."""
     ck = canon(key)
     if key.upper() in env_vars or canon_to_env_var(key) in env_vars:
         return True
@@ -356,6 +394,8 @@ _CONF_PROPS = re.compile(r'@ConfigurationProperties\(\s*(?:(?:prefix|value)\s*=\
 
 @dataclass
 class CodeRef:
+    """A property key read in code; kind "prefix" is a @ConfigurationProperties prefix."""
+
     key: str
     has_default: bool
     file: str
@@ -364,6 +404,10 @@ class CodeRef:
 
 
 def code_refs(path: str, text: str | None) -> list[CodeRef]:
+    """Property keys read via @Value, get[Required]Property and @ConfigurationProperties.
+
+    getProperty with a second argument counts as having a default; getRequiredProperty never.
+    """
     if not text:
         return []
     out: list[CodeRef] = []
@@ -382,6 +426,7 @@ def code_refs(path: str, text: str | None) -> list[CodeRef]:
 
 
 def collect_env_vars(snapshot, files: list[str]) -> set[str]:  # noqa: ANN001
+    """Upper-cased env var names declared in YAML/JSON manifests or dotenv files."""
     out: set[str] = set()
     for f in files:
         t = snapshot.read_text(f)
@@ -403,6 +448,8 @@ def collect_env_vars(snapshot, files: list[str]) -> set[str]:  # noqa: ANN001
 
 @ConfigCheck.adapter("spring")
 class SpringAdapter(Adapter):
+    """`spring` adapter: Spring Boot config per environment's profiles plus code references."""
+
     OPTIONS = {
         "config_files": Opt(
             list, DEFAULT_CONFIG_FILES, "Spring config files (base + profile)", item_type=str
@@ -446,6 +493,11 @@ class SpringAdapter(Adapter):
     }
 
     def run(self, ctx: CheckContext) -> list[Finding]:
+        """Load each module's config per environment and compare head against base.
+
+        Reports unresolved-placeholder, placeholder-not-overridden, env-file-missing,
+        env-drift, properties-prefix-undefined and parse-error; env vars count as defined.
+        """
         o = self.options
         if not ctx.environments:
             return no_environments(ctx)
@@ -495,6 +547,7 @@ class SpringAdapter(Adapter):
             env_vars[env.name] = collect_env_vars(ws.head, files)
 
         def profiles_for(env) -> list[str]:  # noqa: ANN001
+            """Spring profiles for env: `profiles` option, then env var `profiles`, else name."""
             p = o["profiles"].get(env.name)
             if p is None:
                 p = env.vars.get("profiles")

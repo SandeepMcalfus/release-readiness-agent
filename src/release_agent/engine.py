@@ -21,6 +21,8 @@ log = logging.getLogger("release_agent")
 
 @dataclass
 class RunOptions:
+    """Per-run settings for check mode: check selection, environments and gate overrides."""
+
     only: list[str] = field(default_factory=list)
     skip: list[str] = field(default_factory=list)
     environments: list[str] = field(default_factory=list)
@@ -32,6 +34,11 @@ class RunOptions:
 
 
 def run_checks(config: ProjectConfig, workspace: Workspace, opts: RunOptions | None = None) -> Report:
+    """Run the selected, enabled checks against the workspace and build the Report.
+
+    Checks run in a thread pool when parallel > 1; rules and waivers are then applied
+    and the gate decided. Raises ConfigError for unknown names in only/skip.
+    """
     opts = opts or RunOptions()
     reg = registry()
     for name in [*opts.only, *opts.skip]:
@@ -54,6 +61,10 @@ def run_checks(config: ProjectConfig, workspace: Workspace, opts: RunOptions | N
         notes.append("No checks enabled. Enable checks in release-agent.yaml.")
 
     def run_one(settings) -> CheckResult:  # noqa: ANN001
+        """Run one check's adapter and wrap its findings, status and timing in a CheckResult.
+
+        A crash becomes an ERROR result with a single check-error finding.
+        """
         check_cls = reg[settings.name]
         adapter_cls = check_cls.adapters()[settings.adapter]
         ctx = CheckContext(
@@ -125,6 +136,11 @@ def run_checks(config: ProjectConfig, workspace: Workspace, opts: RunOptions | N
 
 
 def _apply_rules(result: CheckResult, config: ProjectConfig, opts: RunOptions) -> None:
+    """Apply disabled rules, severity overrides and waivers to a result, in place.
+
+    Also drops duplicate findings and recomputes the status (FINDINGS if any unwaived
+    finding is above INFO), leaving ERROR and UNVERIFIED results' status alone.
+    """
     kept: list[Finding] = []
     seen: set[str] = set()
     for f in result.findings:
@@ -158,6 +174,10 @@ def _apply_rules(result: CheckResult, config: ProjectConfig, opts: RunOptions) -
 
 
 def decide_gate(results: list[CheckResult], config: ProjectConfig, opts: RunOptions) -> GateDecision:
+    """Decide the gate: list unwaived findings at or above fail_on.
+
+    The threshold is reached if there are any; the release is blocked only in block mode.
+    """
     mode = (opts.mode or config.gating.mode).lower()
     fail_on = opts.fail_on or config.gating.fail_on
     reasons = []

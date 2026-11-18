@@ -10,6 +10,8 @@ from ..base import Check, Opt, register_check
 
 @register_check
 class WorkflowsCheck(Check):
+    """Workflow changes check: BPMN process changes that affect in-flight instances."""
+
     name = "workflows"
     title = "Workflow changes"
     description = (

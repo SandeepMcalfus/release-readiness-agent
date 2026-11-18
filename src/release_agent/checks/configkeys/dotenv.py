@@ -26,6 +26,8 @@ from .common import (
 
 @dataclass
 class EnvRef:
+    """An environment variable read in source code, and whether the read has a default."""
+
     name: str
     has_default: bool
     file: str
@@ -60,6 +62,10 @@ _DEFAULT_AFTER = re.compile(
 
 
 def env_refs(path: str, text: str | None) -> list[EnvRef]:
+    """Env var reads in a source file (Python, JS/TS, JVM, Go, Ruby), one per name and line.
+
+    Each read is tagged with whether it supplies a default (argument or fallback operator).
+    """
     if not text:
         return []
     out: list[EnvRef] = []
@@ -83,6 +89,8 @@ def env_refs(path: str, text: str | None) -> list[EnvRef]:
 
 @ConfigCheck.adapter("dotenv")
 class DotenvAdapter(Adapter):
+    """`dotenv` adapter: .env templates and env vars read in code vs per-environment env files."""
+
     OPTIONS = {
         "templates": Opt(
             list,
@@ -151,6 +159,11 @@ class DotenvAdapter(Adapter):
     }
 
     def run(self, ctx: CheckContext) -> list[Finding]:
+        """Compare env files per environment, grouped by template directory.
+
+        Reports env-file-missing, missing-key (new template keys or new defaultless reads
+        in code), placeholder-not-overridden and env-drift; skips when nothing relevant changed.
+        """
         o = self.options
         if not ctx.environments:
             return no_environments(ctx)
@@ -177,6 +190,7 @@ class DotenvAdapter(Adapter):
                 break
 
         def env_files(files: list[str], gdir: str, env) -> list[str]:  # noqa: ANN001
+            """Env files for env under gdir, excluding templates and other envs' files."""
             return [
                 f
                 for f in files_for_env(files, gdir, o["env_files"], env)
@@ -211,6 +225,7 @@ class DotenvAdapter(Adapter):
             return []
 
         def load(snapshot, files: list[str]) -> dict[str, tuple[str, int, str]]:  # noqa: ANN001
+            """KEY -> (value, line, file) across files; later files override earlier ones."""
             out: dict[str, tuple[str, int, str]] = {}
             for f in files:
                 for k, (v, ln) in parse_dotenv(snapshot.read_text(f)).items():

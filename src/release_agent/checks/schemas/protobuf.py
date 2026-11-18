@@ -37,6 +37,10 @@ MAX_FIELD = 536_870_911
 
 
 def tokenize(text: str) -> list[str]:
+    """Split .proto source into tokens, dropping whitespace and comments.
+
+    Stray characters are skipped; an unterminated block comment raises SchemaParseError.
+    """
     out = []
     pos = 0
     n = len(text)
@@ -57,6 +61,8 @@ def tokenize(text: str) -> list[str]:
 
 @dataclass
 class PField:
+    """A message field: name, number, type, label and enclosing oneof (if any)."""
+
     name: str
     number: int
     type: str
@@ -66,6 +72,8 @@ class PField:
 
 @dataclass
 class PMessage:
+    """A message: fields by number plus reserved numbers/names and the file's syntax."""
+
     fqname: str
     fields: dict[int, PField] = field(default_factory=dict)
     reserved_numbers: list[tuple[int, int]] = field(default_factory=list)
@@ -73,11 +81,14 @@ class PMessage:
     syntax: str = "proto2"
 
     def is_reserved(self, number: int) -> bool:
+        """True if `number` falls in any reserved range."""
         return any(a <= number <= b for a, b in self.reserved_numbers)
 
 
 @dataclass
 class PEnum:
+    """An enum: value name -> number plus reserved numbers/names."""
+
     fqname: str
     values: dict[str, int] = field(default_factory=dict)
     reserved_numbers: list[tuple[int, int]] = field(default_factory=list)
@@ -85,7 +96,10 @@ class PEnum:
 
 
 class ProtoParser:
+    """Tolerant recursive-descent parser collecting messages and enums from a .proto file."""
+
     def __init__(self, text: str):
+        """Tokenize `text` and start with proto2 syntax, no package and no definitions."""
         self.t = tokenize(text)
         self.i = 0
         self.package = ""
@@ -95,10 +109,12 @@ class ProtoParser:
 
     # -- token helpers
     def peek(self, k: int = 0) -> str | None:
+        """Token `k` positions ahead without consuming it, or None at end of input."""
         j = self.i + k
         return self.t[j] if j < len(self.t) else None
 
     def next(self) -> str:
+        """Consume and return the next token; raise SchemaParseError at end of file."""
         if self.i >= len(self.t):
             raise SchemaParseError("unexpected end of file")
         tok = self.t[self.i]
@@ -106,11 +122,13 @@ class ProtoParser:
         return tok
 
     def expect(self, tok: str) -> None:
+        """Consume the next token, raising SchemaParseError unless it equals `tok`."""
         got = self.next()
         if got != tok:
             raise SchemaParseError(f"expected {tok!r}, got {got!r}")
 
     def skip_block(self) -> None:
+        """Consume a `{ ... }` block, including nested braces."""
         self.expect("{")
         depth = 1
         while depth:
@@ -121,6 +139,7 @@ class ProtoParser:
                 depth -= 1
 
     def skip_statement(self) -> None:
+        """Skip to the end of the current statement (`;` or a `{}` block), stopping before `}`."""
         while True:
             tok = self.peek()
             if tok is None:
@@ -138,6 +157,7 @@ class ProtoParser:
             self.i += 1
 
     def skip_brackets(self) -> None:
+        """Skip a `[...]` options list if one comes next."""
         if self.peek() != "[":
             return
         depth = 0
@@ -152,6 +172,10 @@ class ProtoParser:
 
     # -- grammar
     def parse(self) -> ProtoParser:
+        """Parse the whole file: syntax/edition, package, messages and enums.
+
+        Imports, options, services and extends are skipped. Returns self.
+        """
         while self.peek() is not None:
             tok = self.next()
             if tok in ("syntax", "edition"):
@@ -180,9 +204,14 @@ class ProtoParser:
         return self
 
     def _fq(self, prefix: str, name: str) -> str:
+        """Fully qualified name: `prefix.name`, or just `name` when there is no prefix."""
         return f"{prefix}.{name}" if prefix else name
 
     def message(self, prefix: str, name: str | None = None) -> PMessage:
+        """Parse a message (name read from input unless given) and register it.
+
+        Raises SchemaParseError if the same fully qualified message is defined twice.
+        """
         name = name or self.next()
         fq = self._fq(prefix, name)
         if fq in self.messages:
@@ -194,6 +223,10 @@ class ProtoParser:
         return msg
 
     def _body(self, msg: PMessage, oneof: str | None) -> None:
+        """Parse a message or oneof body up to its closing `}`.
+
+        Handles nested messages/enums, oneofs, reserved and fields; skips options and extends.
+        """
         while True:
             tok = self.peek()
             if tok is None:
@@ -228,6 +261,7 @@ class ProtoParser:
                 self._field(msg, oneof)
 
     def _reserved(self, target) -> None:  # noqa: ANN001
+        """Parse a `reserved` statement into the target's reserved names and number ranges."""
         while True:
             tok = self.next()
             if tok == ";":
@@ -246,6 +280,10 @@ class ProtoParser:
             target.reserved_numbers.append((lo, hi))
 
     def _field(self, msg: PMessage, oneof: str | None) -> None:
+        """Parse one field (plain, map or group) into `msg.fields`.
+
+        Raises SchemaParseError if the field number is already used in the message.
+        """
         label = ""
         tok = self.next()
         if tok in ("optional", "required", "repeated"):
@@ -279,6 +317,7 @@ class ProtoParser:
         msg.fields[number] = PField(name, number, ftype, label, oneof)
 
     def enum(self, prefix: str) -> PEnum:
+        """Parse an enum's values and reserved entries and register it."""
         name = self.next()
         fq = self._fq(prefix, name)
         en = PEnum(fq)
@@ -304,6 +343,7 @@ class ProtoParser:
 
 
 def _int(tok: str) -> int:
+    """Parse an integer token (decimal, hex or octal); raise SchemaParseError otherwise."""
     try:
         return int(tok, 0)
     except ValueError as exc:
@@ -311,6 +351,7 @@ def _int(tok: str) -> int:
 
 
 def _kind(ftype: str, enums: set[str]) -> str:
+    """Classify a field type: the scalar/map type itself, `enum`, or `message`."""
     if ftype in SCALARS or ftype.startswith("map<"):
         return ftype
     base = ftype.lstrip(".")
@@ -339,6 +380,8 @@ def _type_compat(a: PField, b: PField, enums_a: set[str], enums_b: set[str]) -> 
 
 @SchemasCheck.adapter("protobuf")
 class ProtobufAdapter(SchemaAdapter):
+    """Schema adapter for .proto files: one definition per message and enum."""
+
     kind = "Protobuf"
     pair_renames = False
     OPTIONS = {
@@ -346,6 +389,10 @@ class ProtobufAdapter(SchemaAdapter):
     }
 
     def load(self, text: str, path: str) -> list[Definition]:
+        """Parse a .proto file into `message:<fq>` and `enum:<fq>` definitions.
+
+        Each value carries the file's enum names so field kinds can be resolved later.
+        """
         p = ProtoParser(text).parse()
         defs = []
         enum_names = set(p.enums)
@@ -359,6 +406,10 @@ class ProtobufAdapter(SchemaAdapter):
         return defs
 
     def compare(self, old, new, base_side, head_side, directions, mode):  # noqa: ANN001
+        """Dispatch to the enum or message rules; nothing when compatibility is NONE.
+
+        A definition that changed between message and enum is an `incompatible-change`.
+        """
         if not directions:
             return []
         a, enums_a = old.value
@@ -371,6 +422,11 @@ class ProtobufAdapter(SchemaAdapter):
                       detail=f"{old.key} changed kind")]
 
     def _message(self, a: PMessage, b: PMessage, ea: set[str], eb: set[str]) -> list[Issue]:
+        """Wire-compatibility rules for a message, matching fields by number.
+
+        Covers removed/unreserved, reused, retyped, renamed, cardinality, required and oneof
+        changes, plus new fields that reuse reserved numbers/names or are required.
+        """
         out: list[Issue] = []
         m = a.fqname
         for num, fa in sorted(a.fields.items()):
@@ -450,6 +506,7 @@ class ProtobufAdapter(SchemaAdapter):
         return out
 
     def _enum(self, a: PEnum, b: PEnum) -> list[Issue]:
+        """Report enum values that were renumbered, renamed (same number) or removed."""
         out: list[Issue] = []
         inv_b: dict[int, list[str]] = {}
         for n, v in b.values.items():

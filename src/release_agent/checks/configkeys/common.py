@@ -42,7 +42,10 @@ TEST_EXCLUDES = [
 
 
 class PlaceholderMatcher:
+    """Callable that tells whether a config value is a "fill me in" placeholder."""
+
     def __init__(self, patterns: Iterable[str], null_is_placeholder: bool = True):
+        """Split patterns into exact (case-insensitive) strings and /regex/ entries."""
         self.null = null_is_placeholder
         self.exact: set[str] = set()
         self.regexes: list[re.Pattern[str]] = []
@@ -54,6 +57,10 @@ class PlaceholderMatcher:
                 self.exact.add(p.strip().lower())
 
     def __call__(self, value: Any) -> bool:
+        """True if value is a placeholder; None counts only when null_is_placeholder is set.
+
+        Non-string values are never placeholders; strings are stripped before matching.
+        """
         if value is None:
             return self.null
         if not isinstance(value, str):
@@ -65,6 +72,7 @@ class PlaceholderMatcher:
 
 
 def key_ignored(key: str, patterns: Iterable[str]) -> bool:
+    """True if the key matches any of the ignore globs (case-insensitive)."""
     k = key.lower()
     return any(fnmatch.fnmatchcase(k, p.lower()) for p in patterns)
 
@@ -106,6 +114,7 @@ def emit(ctx, issues: list[Issue]) -> list[Finding]:  # noqa: ANN001
         env_text = ", ".join(envs) if envs else "all environments"
 
         def fill(s: str) -> str:
+            """Substitute the affected environment list for `{envs}` in s."""
             return s.replace("{envs}", env_text)
 
         detail = fill(first.detail)
@@ -128,6 +137,10 @@ def emit(ctx, issues: list[Issue]) -> list[Finding]:  # noqa: ANN001
 
 
 def no_environments(ctx) -> list[Finding]:  # noqa: ANN001
+    """Mark the check unverified and return a `no-environments` finding.
+
+    Used by every adapter when no target environments are declared in release-agent.yaml.
+    """
     ctx.unverified = True
     ctx.summary = "No target environments declared"
     return [
@@ -183,11 +196,13 @@ def belongs_to_other_env(path: str, env: str, all_envs: Iterable[str]) -> bool:
 
 
 def dirname(path: str) -> str:
+    """Directory part of a repo path, with "" (not ".") for the repo root."""
     d = posixpath.dirname(path)
     return "" if d == "." else d
 
 
 def changed_paths(ctx) -> set[str]:  # noqa: ANN001
+    """All paths touched between base and head, including the old path of renames."""
     out: set[str] = set()
     for c in ctx.workspace.changes.files:
         out.add(c.path)
@@ -248,6 +263,7 @@ def path_exists(data: Any, dotted: str) -> bool:
 
 
 def present(key: str, flat: dict[str, Any]) -> bool:
+    """True if a flattened mapping has the dotted key, a child of it, or one of its parents."""
     if key in flat:
         return True
     pref = key + "."

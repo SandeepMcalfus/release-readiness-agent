@@ -20,11 +20,15 @@ from .templating import render_any, render_str
 
 
 class StepError(Exception):
+    """A step could not be applied; reported as a failed (or, if optional, warning) outcome."""
+
     pass
 
 
 @dataclass
 class StepOutcome:
+    """Result of applying one template step: its status, a message and the files it changed."""
+
     index: int
     action: str
     name: str
@@ -33,6 +37,7 @@ class StepOutcome:
     files: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
+        """JSON-serialisable form of the outcome."""
         return {"index": self.index, "action": self.action, "name": self.name,
                 "status": self.status, "message": self.message, "files": list(self.files)}
 
@@ -41,6 +46,11 @@ class StepOutcome:
 
 
 def condition_matches(cond: dict[str, Any], variables: dict[str, Any]) -> bool:
+    """True if every key in a `when`/`unless` mapping matches the variables.
+
+    Each expected value may be a single value or a list of allowed values; comparison is
+    case-insensitive on normalised strings. A missing or None variable never matches.
+    """
     for key, expected in cond.items():
         if key not in variables or variables[key] is None:
             return False
@@ -52,12 +62,18 @@ def condition_matches(cond: dict[str, Any], variables: dict[str, Any]) -> bool:
 
 
 def _norm(v: Any) -> str:
+    """Normalise a value for condition matching: stripped lowercase string, bools as true/false."""
     if isinstance(v, bool):
         return "true" if v else "false"
     return str(v).strip().lower()
 
 
 def safe_path(root: Path, rel: str, where: str) -> Path:
+    """Resolve a repo-relative path under `root`, refusing anything that could escape it.
+
+    Rejects empty or absolute paths, `..` components, paths into `.git`, and paths whose
+    existing part resolves outside the repo through a symlink. Raises StepError on violation.
+    """
     if not rel or not str(rel).strip():
         raise StepError(f"{where}: empty path")
     rel = str(rel).strip()
@@ -79,10 +95,12 @@ def safe_path(root: Path, rel: str, where: str) -> Path:
 
 
 def _read(p: Path) -> str:
+    """Read a file as UTF-8 text."""
     return p.read_text(encoding="utf-8")
 
 
 def _write(p: Path, text: str) -> None:
+    """Write UTF-8 text, creating parent dirs and keeping CRLF endings if the file used them."""
     p.parent.mkdir(parents=True, exist_ok=True)
     # keep the file's existing line endings
     if p.exists():
@@ -93,10 +111,12 @@ def _write(p: Path, text: str) -> None:
 
 
 def _text(text: str) -> str:
+    """The text with a trailing newline added if it lacks one."""
     return text if text.endswith("\n") else text + "\n"
 
 
 def _rel(root: Path, p: Path) -> str:
+    """Path of `p` relative to `root`, normalised to forward slashes for reporting."""
     return normalize(str(p.relative_to(root)))
 
 
@@ -105,6 +125,12 @@ def _rel(root: Path, p: Path) -> str:
 
 def apply_step(step: Step, root: Path, variables: dict[str, Any], tpl: ChangeTemplate,
                *, dry_commands: bool = False) -> StepOutcome:
+    """Apply one template step in the worktree at `root` and return its outcome.
+
+    Skips the step if `when`/`unless` say so, renders its params with the variables (content
+    keys stay literal for `raw` steps), then runs the action. StepError/OSError become a
+    "failed" outcome, or "warning" for optional steps; no changed files means "unchanged".
+    """
     where = step.label
     out = StepOutcome(step.index, step.action, step.name, "applied")
     if step.when and not condition_matches(step.when, variables):
@@ -148,6 +174,11 @@ def apply_step(step: Step, root: Path, variables: dict[str, Any], tpl: ChangeTem
 
 
 def _create_file(p, root, variables, tpl, where, step):
+    """create_file: write `content` (or a rendered `content_file`) to `path`.
+
+    No-op if the file already has that content; refuses to replace different content
+    unless `overwrite` is set.
+    """
     path = safe_path(root, render_str(p["path"], variables, where), where)
     if "content_file" in p:
         src = Path(str(p["content_file"]))
@@ -172,6 +203,10 @@ def _create_file(p, root, variables, tpl, where, step):
 
 
 def _repo_files(root: Path, patterns: list[str]) -> list[str]:
+    """Sorted repo-relative files matching the glob patterns.
+
+    Skips symlinks and common VCS/dependency/build directories (.git, node_modules, target...).
+    """
     files = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in (".git", "node_modules", ".venv", "target",
@@ -185,6 +220,10 @@ def _repo_files(root: Path, patterns: list[str]) -> list[str]:
 
 
 def _replace(p, root, variables, tpl, where, step):
+    """replace: regex substitution across all files matching `files`.
+
+    Skips non-UTF-8 files; fails if `required` and the pattern matched nothing.
+    """
     patterns = p["files"] if isinstance(p["files"], list) else [p["files"]]
     flags = re.MULTILINE
     for f in p.get("flags") or []:
@@ -217,6 +256,11 @@ def _replace(p, root, variables, tpl, where, step):
 
 
 def _insert(p, root, variables, tpl, where, step, *, after: bool):
+    """insert_after / insert_before: add `text` next to the line(s) matching `anchor`.
+
+    Skips if the text is already present (`once`). Matches line by line first (first hit, or
+    all with `all`), then falls back to a whole-text match for anchors spanning lines.
+    """
     path = safe_path(root, render_str(p["file"], variables, where), where)
     if not path.is_file():
         raise StepError(f"{where}: file not found: {_rel(root, path)}")
@@ -268,6 +312,10 @@ def _insert(p, root, variables, tpl, where, step, *, after: bool):
 
 
 def _append(p, root, variables, tpl, where, step, *, prepend: bool = False):
+    """append / prepend: add `text` at the end (or start) of a file.
+
+    Creates the file if missing (unless `create` is false); skips if already present (`once`).
+    """
     path = safe_path(root, render_str(p["file"], variables, where), where)
     block = _text(str(p["text"]))
     if not path.exists():
@@ -292,6 +340,7 @@ _KEY_LINE = re.compile(r"""^(?P<indent>[ ]*)(?P<key>"[^"]*"|'[^']*'|[^\s#'"\-][^
 
 
 def _scalar_yaml(value: Any) -> str:
+    """A value as single-line flow-style YAML, without the `...` document-end marker."""
     s = yaml.safe_dump(value, default_flow_style=True, allow_unicode=True, width=10_000).strip()
     if s.endswith("\n..."):
         s = s[:-4].strip()
@@ -410,6 +459,10 @@ def yaml_set_text(text: str, key: str, value: Any) -> str | None:
 
 
 def _set_path(data: Any, parts: list[str], value: Any, where: str) -> Any:
+    """Set a nested key in a dict, creating intermediate mappings; returns the root.
+
+    Raises StepError if the root or an intermediate value is not a mapping.
+    """
     if data is None:
         data = {}
     if not isinstance(data, dict):
@@ -427,6 +480,7 @@ def _set_path(data: Any, parts: list[str], value: Any, where: str) -> Any:
 
 
 def _get_path(data: Any, parts: list[str]) -> Any:
+    """Value at a nested key path, or the `_MISSING` sentinel if any part is absent."""
     cur = data
     for part in parts:
         if not isinstance(cur, dict) or part not in cur:
@@ -439,6 +493,11 @@ _MISSING = object()
 
 
 def _yaml_set(p, root, variables, tpl, where, step):
+    """yaml_set: set a dotted `key` to `value` in a single-document YAML file.
+
+    Tries a comment-preserving text edit first and verifies it; otherwise rewrites the file
+    with a YAML dump. Creates the file if missing (unless `create` is false).
+    """
     path = safe_path(root, render_str(p["file"], variables, where), where)
     key = str(p["key"]).strip()
     if not key or any(not x for x in key.split(".")):
@@ -476,6 +535,11 @@ def _yaml_set(p, root, variables, tpl, where, step):
 
 
 def _json_set(p, root, variables, tpl, where, step):
+    """json_set: set a dotted `key` to `value` in a JSON file.
+
+    Re-serialises with the file's detected indentation and trailing newline; creates the file
+    if missing (unless `create` is false).
+    """
     path = safe_path(root, render_str(p["file"], variables, where), where)
     key = str(p["key"]).strip()
     if not key or any(not x for x in key.split(".")):
@@ -504,6 +568,7 @@ def _json_set(p, root, variables, tpl, where, step):
 
 
 def _delete_file(p, root, variables, tpl, where, step):
+    """delete_file: remove a file; already-absent is fine unless `required`. Refuses directories."""
     path = safe_path(root, render_str(p["path"], variables, where), where)
     if not path.exists():
         if p.get("required", False):
@@ -516,6 +581,11 @@ def _delete_file(p, root, variables, tpl, where, step):
 
 
 def _rename_file(p, root, variables, tpl, where, step):
+    """rename_file: move `from` to `to`.
+
+    Treated as done if only the destination exists; an existing destination is only
+    replaced with `overwrite`.
+    """
     src = safe_path(root, render_str(p["from"], variables, where), where)
     dst = safe_path(root, render_str(p["to"], variables, where), where)
     if not src.exists():
@@ -530,6 +600,11 @@ def _rename_file(p, root, variables, tpl, where, step):
 
 
 def _liquibase_include(p, root, variables, tpl, where, step):
+    """liquibase_include: add an include for `file` to the master changelog (XML, YAML or JSON).
+
+    Uses `master` or the detected master; the include path is `include_path`, relative to the
+    changelog, or the path below src/main/resources/. Skips if it is already included.
+    """
     master_rel = p.get("master") or variables.get("liquibase_master")
     if not master_rel:
         raise StepError(f"{where}: no Liquibase master changelog found in this repo; "
@@ -605,6 +680,11 @@ def _liquibase_include(p, root, variables, tpl, where, step):
 
 
 def _run(p, root, variables, tpl, where, step):
+    """run: execute a shell command in the worktree (only if the template allows commands).
+
+    Fails on timeout or non-zero exit; returns a "(command)" placeholder since the real
+    changed files are found from git status afterwards.
+    """
     if not tpl.allow_commands:
         raise StepError(f"{where}: run steps require allow_commands: true")
     cmd = p["command"]

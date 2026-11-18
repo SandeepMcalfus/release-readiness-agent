@@ -62,6 +62,8 @@ UNRESOLVED_ACTION = "Make the value resolvable from values files, or verify by h
 
 @register_check
 class SecretsCheck(Check):
+    """Check that every key an ExternalSecret references exists in the target secret store."""
+
     name = "secrets"
     title = "Secrets"
     description = "ExternalSecret keys must exist in the target environment's secret store."
@@ -97,16 +99,21 @@ class SecretsCheck(Check):
 
 
 class _BaseSecretsAdapter(Adapter):
+    """Shared adapter that runs the secrets check against the backend named by backend_name."""
+
     backend_name = ""
     # adapter options that act as top-level store defaults
     DEFAULT_KEYS: tuple[str, ...] = ()
 
     def run(self, ctx: CheckContext) -> list[Finding]:
+        """Run the secrets check with this adapter's backend and return its findings."""
         return _SecretsRun(ctx, self.backend_name, self.DEFAULT_KEYS).run()
 
 
 @SecretsCheck.adapter("gcp-secret-manager")
 class GcpAdapter(_BaseSecretsAdapter):
+    """Verify ExternalSecret keys against GCP Secret Manager."""
+
     backend_name = "gcp-secret-manager"
     DEFAULT_KEYS = ("project",)
     OPTIONS = {
@@ -117,6 +124,8 @@ class GcpAdapter(_BaseSecretsAdapter):
 
 @SecretsCheck.adapter("aws-secrets-manager")
 class AwsAdapter(_BaseSecretsAdapter):
+    """Verify ExternalSecret keys against AWS Secrets Manager."""
+
     backend_name = "aws-secrets-manager"
     DEFAULT_KEYS = ("region", "profile", "role_arn")
     OPTIONS = {
@@ -128,6 +137,8 @@ class AwsAdapter(_BaseSecretsAdapter):
 
 @SecretsCheck.adapter("vault")
 class VaultAdapter(_BaseSecretsAdapter):
+    """Verify ExternalSecret keys against a HashiCorp Vault KV engine."""
+
     backend_name = "vault"
     DEFAULT_KEYS = ("address", "mount", "kv_version", "namespace")
     OPTIONS = {
@@ -140,6 +151,8 @@ class VaultAdapter(_BaseSecretsAdapter):
 
 @SecretsCheck.adapter("inventory")
 class InventoryAdapter(_BaseSecretsAdapter):
+    """Verify ExternalSecret keys against a static inventory file (works offline)."""
+
     backend_name = "inventory"
     OPTIONS = {
         "file": Opt(
@@ -164,12 +177,17 @@ class _Target:
 
 @dataclass
 class _EnvState:
+    """Parsed manifests for one env, plus the SecretStores they define (by name)."""
+
     manifests: list[ParsedManifest] = field(default_factory=list)
     stores: dict[str, StoreInfo] = field(default_factory=dict)
 
 
 class _SecretsRun:
+    """State and logic for a single secrets-check run against one backend."""
+
     def __init__(self, ctx: CheckContext, backend_name: str, default_keys: tuple[str, ...]):
+        """Build the backend and environment list; with no envs, use a pseudo 'default' env."""
         self.ctx = ctx
         self.opts = ctx.options
         self.backend_name = backend_name
@@ -185,6 +203,7 @@ class _SecretsRun:
     # -- file discovery -------------------------------------------------------
 
     def _relevant_files(self) -> dict[str, str]:
+        """Head-tree files matching `paths` whose text passes the RELEVANT_TEXT prefilter."""
         head = self.ctx.workspace.head
         out = {}
         for path in head.glob(self.opts["paths"], self.ctx.exclude):
@@ -219,6 +238,11 @@ class _SecretsRun:
     # -- main -----------------------------------------------------------------
 
     def run(self) -> list[Finding]:
+        """Parse, scope, resolve and look up every ref, then return all findings.
+
+        Also reports manifest problems, plaintext Secrets, dataFrom.find and unresolved keys
+        once each, and sets the check summary or marks it skipped.
+        """
         ctx = self.ctx
         files = self._relevant_files()
         changes = ctx.workspace.changes
@@ -248,6 +272,7 @@ class _SecretsRun:
         }
 
         def in_scope(pm: ParsedManifest) -> bool:
+            """True for scope all, or if the manifest, its chart values or a used store changed."""
             if scope_all or pm.path in changed:
                 return True
             root = chart_root(pm.path)
@@ -352,6 +377,7 @@ class _SecretsRun:
         return self.findings
 
     def _once(self, seen: set, key: tuple, make) -> None:
+        """Append make() to the findings unless key is already in seen (dedupe helper)."""
         if key in seen:
             return
         seen.add(key)
@@ -362,6 +388,11 @@ class _SecretsRun:
     def _resolve(
         self, env: EnvironmentConfig, env_label: str | None, ref: SecretRef, state: _EnvState
     ) -> _Target:
+        """Resolve a ref's backend location for one env.
+
+        Settings merge adapter defaults < SecretStore manifest < `stores` option. The target is
+        marked unavailable if the store uses another provider or the location is incomplete.
+        """
         settings: dict[str, Any] = {}
         for k in self.default_keys:
             v = self.opts.get(k)
@@ -390,11 +421,17 @@ class _SecretsRun:
     # -- lookups ----------------------------------------------------------------
 
     def _lookup_all(self, targets: list[_Target]) -> None:
+        """Look up each unique target once (in parallel) and record the resulting findings.
+
+        Emits grouped key findings for non-present keys, other-provider INFO findings, and one
+        "unverified" finding per env for keys that could not be checked.
+        """
         ctx = self.ctx
         offline = ctx.offline and self.backend_name != "inventory"
         check_props = self.opts["verify_properties"] or self.backend_name == "inventory"
 
         def lookup_key(t: _Target) -> tuple:
+            """Dedupe key (location, key, version, property-if-checked) for a target."""
             prop = t.ref.property if check_props else None
             return (t.backend_loc, t.ref.key, t.ref.version, prop)
 
@@ -408,6 +445,11 @@ class _SecretsRun:
         dead: dict[tuple, BackendUnavailable] = {}
 
         def work(item: tuple[tuple, _Target]) -> None:
+            """Run one backend lookup, storing the result or the error in results.
+
+            Skips locations already marked dead and converts unexpected errors to
+            BackendUnavailable.
+            """
             k, t = item
             if t.backend_loc in dead:
                 results[k] = dead[t.backend_loc]
@@ -501,6 +543,11 @@ class _SecretsRun:
             )
 
     def _key_finding(self, ts: list[_Target], res: LookupResult) -> Finding:
+        """HIGH finding for a group of targets with the same failed lookup outcome.
+
+        Rule depends on status: missing, disabled-version, scheduled-deletion,
+        version-missing or property-missing.
+        """
         t = ts[0]
         where = self.backend.describe(t.backend_loc)
         es_names = sorted({x.ref.es_name for x in ts})
@@ -562,6 +609,10 @@ class _SecretsRun:
     # -- workload references -----------------------------------------------------
 
     def _check_references(self, per_env: dict[str, _EnvState], in_scope) -> None:
+        """Flag in-scope workloads that use a Secret nothing in the repo creates.
+
+        Produces "unmanaged-reference" (MEDIUM) unless the name matches known_secrets.
+        """
         produced: set[str] = set()
         for st in per_env.values():
             for pm in st.manifests:

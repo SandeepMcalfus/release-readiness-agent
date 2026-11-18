@@ -38,6 +38,7 @@ class BackendUnavailable(Exception):
     """The backend could not answer (no credentials, permission denied, network...)."""
 
     def __init__(self, reason: str, *, fatal_for_location: bool = False):
+        """Store the human-readable reason and whether the whole location is unusable."""
         super().__init__(reason)
         self.reason = reason
         # True when every other lookup at the same location will fail the same way
@@ -46,6 +47,8 @@ class BackendUnavailable(Exception):
 
 @dataclass
 class LookupResult:
+    """Outcome of one key lookup: a status constant (PRESENT, MISSING, ...) and a detail."""
+
     status: str
     detail: str = ""
 
@@ -77,6 +80,7 @@ def property_exists(payload: bytes | str | dict | None, prop: str) -> tuple[bool
 def _run(
     cmd: list[str], timeout: float, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess:
+    """Run a CLI command capturing text output; timeouts and OS errors raise BackendUnavailable."""
     try:
         return subprocess.run(
             cmd,
@@ -93,6 +97,7 @@ def _run(
 
 
 def _http_unavailable(exc: BackendError, what: str) -> BackendUnavailable:
+    """Map an HTTP error to BackendUnavailable; auth (401/403) and network errors are fatal."""
     if exc.status in (401, 403):
         return BackendUnavailable(
             f"{what}: permission denied (HTTP {exc.status}); grant read access to secret metadata",
@@ -106,11 +111,14 @@ def _http_unavailable(exc: BackendError, what: str) -> BackendUnavailable:
 
 
 class Backend:
+    """Base class for secret-store backends: resolve a location, then look keys up in it."""
+
     provider: str = ""  # matches StoreInfo.provider
     label: str = ""
     LOCATION_KEYS: tuple[str, ...] = ()
 
     def __init__(self, options: dict[str, Any], *, timeout: float = 20.0, workspace=None):
+        """Keep the adapter options, per-request timeout and (optional) workspace."""
         self.options = options
         self.timeout = timeout
         self.workspace = workspace
@@ -120,10 +128,12 @@ class Backend:
         return tuple((k, settings.get(k)) for k in self.LOCATION_KEYS)
 
     def describe(self, loc: tuple) -> str:
+        """Human-readable location, e.g. 'GCP Secret Manager (project acme-prod)'."""
         parts = [f"{k} {v}" for k, v in loc if v not in (None, "")]
         return f"{self.label} ({', '.join(parts)})" if parts else self.label
 
     def lookup(self, loc: tuple, key: str, version: str | None, prop: str | None) -> LookupResult:
+        """Check whether key (and optional version/property) exists at loc; subclasses implement."""
         raise NotImplementedError
 
 
@@ -131,17 +141,21 @@ class Backend:
 
 
 class GcpSecretManager(Backend):
+    """GCP Secret Manager via the REST API, authenticated with an OAuth access token."""
+
     provider = "gcpsm"
     label = "GCP Secret Manager"
     LOCATION_KEYS = ("project",)
 
     def __init__(self, *a, **kw):
+        """Set up the cached access token / token error and the lock guarding them."""
         super().__init__(*a, **kw)
         self._token: str | None = None
         self._token_error: str | None = None
         self._lock = threading.Lock()
 
     def location(self, settings, env_name):
+        """Location is the GCP project; raises BackendUnavailable when none is configured."""
         if not settings.get("project"):
             raise BackendUnavailable(
                 "no GCP project configured (set `project`, `stores.<name>.project`, "
@@ -151,6 +165,10 @@ class GcpSecretManager(Backend):
         return (("project", str(settings["project"])),)
 
     def _access_token(self) -> str:
+        """Get and cache a GCP access token (env var, then google-auth ADC, then gcloud).
+
+        A failure is cached too, so later calls raise the same fatal BackendUnavailable.
+        """
         with self._lock:
             if self._token:
                 return self._token
@@ -191,6 +209,7 @@ class GcpSecretManager(Backend):
             return token
 
     def _get(self, url: str) -> http.HttpResponse:
+        """Authenticated GET (404 allowed); other HTTP errors become BackendUnavailable."""
         headers = {"Authorization": f"Bearer {self._access_token()}"}
         try:
             return http.request(
@@ -200,6 +219,11 @@ class GcpSecretManager(Backend):
             raise _http_unavailable(exc, self.label) from exc
 
     def lookup(self, loc, key, version, prop):
+        """Check the secret, then its version (default 'latest') is ENABLED.
+
+        Accepts full 'projects/P/secrets/N' keys. Only reads the payload when prop is set,
+        to verify the property exists.
+        """
         project = dict(loc)["project"]
         name = key
         if key.startswith("projects/"):
@@ -239,16 +263,20 @@ class GcpSecretManager(Backend):
 
 
 class AwsSecretsManager(Backend):
+    """AWS Secrets Manager via boto3 when installed, otherwise the aws CLI."""
+
     provider = "aws"
     label = "AWS Secrets Manager"
     LOCATION_KEYS = ("region", "profile", "role_arn")
 
     def __init__(self, *a, **kw):
+        """Set up the per-location boto3 client cache and its lock."""
         super().__init__(*a, **kw)
         self._clients: dict[tuple, Any] = {}
         self._lock = threading.Lock()
 
     def location(self, settings, env_name):
+        """Location is (region, profile, role_arn); region falls back to AWS_REGION env vars."""
         region = (
             settings.get("region")
             or os.environ.get("AWS_REGION")
@@ -266,6 +294,7 @@ class AwsSecretsManager(Backend):
 
     @staticmethod
     def _boto3():
+        """The boto3 module, or None if it is not installed."""
         try:
             import boto3  # type: ignore
 
@@ -274,6 +303,7 @@ class AwsSecretsManager(Backend):
             return None
 
     def _client(self, loc):
+        """Cached secretsmanager client for loc, assuming role_arn via STS when set."""
         with self._lock:
             if loc in self._clients:
                 return self._clients[loc]
@@ -295,6 +325,7 @@ class AwsSecretsManager(Backend):
             return client
 
     def lookup(self, loc, key, version, prop):
+        """Look the key up with boto3, else the aws CLI; fatal if neither is available."""
         if self._boto3() is not None:
             return self._lookup_boto3(loc, key, version, prop)
         if shutil.which("aws"):
@@ -305,6 +336,11 @@ class AwsSecretsManager(Backend):
 
     @staticmethod
     def _evaluate(meta: dict, key: str, version: str | None) -> LookupResult | None:
+        """Judge describe-secret metadata; None if usable, else a failing LookupResult.
+
+        Checks scheduled deletion, the pinned version ('uuid/<id>' or a stage label), or
+        that some version is labelled AWSCURRENT.
+        """
         if meta.get("DeletedDate"):
             return LookupResult(SCHEDULED_DELETION, f"secret {key!r} is scheduled for deletion")
         stages = meta.get("VersionIdsToStages") or {}
@@ -320,6 +356,7 @@ class AwsSecretsManager(Backend):
 
     @staticmethod
     def _value_args(version: str | None) -> dict[str, str]:
+        """get_secret_value kwargs for a version: VersionId for 'uuid/<id>', else VersionStage."""
         if not version:
             return {}
         if version.startswith("uuid/"):
@@ -327,6 +364,7 @@ class AwsSecretsManager(Backend):
         return {"VersionStage": version}
 
     def _lookup_boto3(self, loc, key, version, prop):
+        """boto3 lookup: describe_secret, then read the value only to verify a property."""
         try:
             client = self._client(loc)
             meta = client.describe_secret(SecretId=key)
@@ -350,6 +388,7 @@ class AwsSecretsManager(Backend):
         return LookupResult(PRESENT)
 
     def _cli_base(self, loc) -> list[str]:
+        """Base aws CLI argv for loc; role_arn is unsupported here and raises BackendUnavailable."""
         d = dict(loc)
         if d.get("role_arn"):
             raise BackendUnavailable(
@@ -362,6 +401,7 @@ class AwsSecretsManager(Backend):
         return cmd
 
     def _lookup_cli(self, loc, key, version, prop):
+        """aws CLI lookup: describe-secret, then get-secret-value only to verify a property."""
         proc = _run(
             [*self._cli_base(loc), "secretsmanager", "describe-secret", "--secret-id", key],
             self.timeout,
@@ -400,6 +440,7 @@ class AwsSecretsManager(Backend):
 
 
 def _aws_error_code(exc: Exception) -> str:
+    """botocore error code from exc.response, or the exception class name."""
     resp = getattr(exc, "response", None)
     if isinstance(resp, dict):
         return str((resp.get("Error") or {}).get("Code") or "")
@@ -407,6 +448,7 @@ def _aws_error_code(exc: Exception) -> str:
 
 
 def _looks_like_auth(text: str) -> bool:
+    """True if text mentions a credential, authorization or connection failure."""
     t = text.lower()
     return any(
         s in t
@@ -423,6 +465,7 @@ def _looks_like_auth(text: str) -> bool:
 
 
 def _aws_unavailable(code: str, exc: Exception) -> BackendUnavailable:
+    """BackendUnavailable for an AWS error; fatal for the location when it looks like auth."""
     return BackendUnavailable(
         f"AWS Secrets Manager: {code or type(exc).__name__}",
         fatal_for_location=_looks_like_auth(code + " " + type(exc).__name__),
@@ -433,12 +476,15 @@ def _aws_unavailable(code: str, exc: Exception) -> BackendUnavailable:
 
 
 class Vault(Backend):
+    """HashiCorp Vault KV v1/v2 via the HTTP API, using VAULT_TOKEN or ~/.vault-token."""
+
     provider = "vault"
     label = "Vault"
     LOCATION_KEYS = ("address", "mount", "kv_version", "namespace")
 
     def location(self, settings, env_name):
-        addr = settings.get("address") or os.environ.get("VAULT_ADDR")
+        """Location is (address, mount, kv_version, namespace), with VAULT_* env fallbacks."""
+        addr =settings.get("address") or os.environ.get("VAULT_ADDR")
         if not addr:
             raise BackendUnavailable(
                 "no Vault address configured (set `address` or VAULT_ADDR)", fatal_for_location=True
@@ -454,6 +500,7 @@ class Vault(Backend):
         )
 
     def _token(self) -> str:
+        """Vault token from VAULT_TOKEN or ~/.vault-token; fatal BackendUnavailable if absent."""
         tok = os.environ.get("VAULT_TOKEN")
         if not tok:
             p = Path.home() / ".vault-token"
@@ -467,6 +514,7 @@ class Vault(Backend):
         return tok
 
     def _get(self, d: dict, path: str, params: dict | None = None) -> http.HttpResponse:
+        """GET /v1/<path> with token and namespace headers (404 allowed)."""
         headers = {"X-Vault-Token": self._token()}
         if d.get("namespace"):
             headers["X-Vault-Namespace"] = d["namespace"]
@@ -486,6 +534,10 @@ class Vault(Backend):
 
     @staticmethod
     def _split(d: dict, key: str) -> tuple[str, str]:
+        """Split key into (mount, path); without a configured mount the first segment is used.
+
+        For KV v2 a leading 'data/' in the path is dropped.
+        """
         key = key.strip("/")
         mount = d.get("mount")
         if not mount:
@@ -497,6 +549,10 @@ class Vault(Backend):
         return mount, key
 
     def lookup(self, loc, key, version, prop):
+        """KV v2: read metadata and check the version is live. KV v1: list the parent path.
+
+        The secret data is read only when prop is set, to verify the property exists.
+        """
         d = dict(loc)
         mount, path = self._split(d, key)
         qp = quote(path)
@@ -550,12 +606,17 @@ class Inventory(Backend):
     LOCATION_KEYS = ("env",)
 
     def __init__(self, *a, **kw):
+        """Set up the lazily loaded inventory data, load error and lock."""
         super().__init__(*a, **kw)
         self._data: Any = None
         self._error: str | None = None
         self._lock = threading.Lock()
 
     def _load(self) -> Any:
+        """Load and cache the inventory file (head tree, workspace dir, then plain path).
+
+        Missing or invalid files cache an error and raise a fatal BackendUnavailable.
+        """
         with self._lock:
             if self._data is not None or self._error:
                 if self._error:
@@ -586,13 +647,19 @@ class Inventory(Backend):
             return data
 
     def location(self, settings, env_name):
+        """Location is just the environment name."""
         return (("env", env_name),)
 
     def describe(self, loc):
+        """'secret inventory (<env>)', or 'secret inventory' when there is no env."""
         env = dict(loc).get("env")
         return f"secret inventory ({env})" if env else "secret inventory"
 
     def _entries(self, env: str | None) -> dict[str, set[str]]:
+        """Map key -> listed properties for env, parsing 'key:property' entries.
+
+        A mapping inventory falls back to '*', 'default' or 'all'; a list applies to every env.
+        """
         data = self._load()
         if isinstance(data, dict):
             items = None
@@ -617,7 +684,8 @@ class Inventory(Backend):
         return out
 
     def lookup(self, loc, key, version, prop):
-        entries = self._entries(dict(loc).get("env"))
+        """MISSING if key is unlisted; PROPERTY_MISSING if properties are listed but not prop."""
+        entries =self._entries(dict(loc).get("env"))
         if key not in entries:
             return LookupResult(MISSING, f"{key!r} is not listed in the secret inventory")
         props = entries[key]

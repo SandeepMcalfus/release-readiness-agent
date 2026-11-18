@@ -18,11 +18,14 @@ RETRYABLE = {408, 425, 429, 500, 502, 503, 504}
 
 @dataclass
 class HttpResponse:
+    """Status code, headers and raw body of an HTTP response."""
+
     status: int
     headers: dict[str, str]
     body: bytes
 
     def json(self) -> Any:
+        """Body decoded as UTF-8 JSON, or None for an empty body."""
         if not self.body:
             return None
         return json.loads(self.body.decode("utf-8"))
@@ -83,6 +86,10 @@ def request(
 
 
 def _sleep(attempt: int, retry_after: str | None) -> None:
+    """Back off before a retry: exponential (capped at 10s) with jitter.
+
+    A numeric Retry-After header value overrides it, capped at 30s.
+    """
     delay = min(2 ** attempt, 10) + random.random() * 0.3
     if retry_after:
         try:
@@ -93,6 +100,7 @@ def _sleep(attempt: int, retry_after: str | None) -> None:
 
 
 def _redact(url: str) -> str:
+    """URL safe for error messages: credentials, query string and fragment removed."""
     parts = urllib.parse.urlsplit(url)
     netloc = parts.netloc.rsplit("@", 1)[-1]
     return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, "", ""))

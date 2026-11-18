@@ -51,6 +51,8 @@ TOP_LEVEL_KEYS = {
 
 @dataclass
 class EnvironmentConfig:
+    """A deployment environment (e.g. prod) and the variables used to expand placeholders."""
+
     name: str
     vars: dict[str, Any] = field(default_factory=dict)
 
@@ -60,7 +62,8 @@ class EnvironmentConfig:
             ctx = {"env": self.name, "environment": self.name, **{k: v for k, v in self.vars.items()}}
 
             def repl(m: re.Match[str]) -> str:
-                key = m.group(1)
+                """Return the value for a {key} match, or leave the placeholder as-is if unknown."""
+                key =m.group(1)
                 if key in ctx:
                     return str(ctx[key])
                 return m.group(0)
@@ -75,6 +78,8 @@ class EnvironmentConfig:
 
 @dataclass
 class CheckSettings:
+    """A configured check: whether it is enabled, which adapter it uses and its options."""
+
     name: str
     enabled: bool
     adapter: str
@@ -83,6 +88,8 @@ class CheckSettings:
 
 @dataclass
 class Waiver:
+    """An accepted-risk entry that suppresses matching findings, with a reason and expiry."""
+
     rule: str
     match: str | None
     reason: str
@@ -91,9 +98,16 @@ class Waiver:
     owner: str | None = None
 
     def is_expired(self, today: date | None = None) -> bool:
+        """True if the waiver has an expiry date and today (default: now) is past it."""
         return self.expires is not None and (today or date.today()) > self.expires
 
     def matches(self, finding) -> bool:  # noqa: ANN001
+        """Whether this waiver covers a finding.
+
+        The rule must match exactly, via "*" or a trailing-* prefix; the environment must agree
+        if both set one; `match` is a case-insensitive regex (or substring if the regex is
+        invalid) tested against the finding's subject, file, title and detail.
+        """
         rule_ok = (
             self.rule in ("*", finding.rule)
             or (self.rule.endswith("*") and finding.rule.startswith(self.rule[:-1]))
@@ -117,6 +131,8 @@ class Waiver:
 
 @dataclass
 class GatingConfig:
+    """Gate settings: warn or block mode and the severities that trigger or are assigned."""
+
     mode: str = "warn"             # warn | block
     fail_on: Severity = Severity.HIGH
     check_errors: Severity = Severity.MEDIUM  # severity of "check could not run" findings
@@ -125,6 +141,8 @@ class GatingConfig:
 
 @dataclass
 class ProjectConfig:
+    """The fully parsed and validated contents of a release-agent.yaml."""
+
     project: str
     version: int = 1
     description: str = ""
@@ -140,12 +158,17 @@ class ProjectConfig:
     source: str | None = None
 
     def env(self, name: str) -> EnvironmentConfig | None:
+        """The declared environment with this name, or None."""
         for e in self.environments:
             if e.name == name:
                 return e
         return None
 
     def targets(self, override: list[str] | None = None) -> list[EnvironmentConfig]:
+        """Environments to check: override, else target_environments, else all declared ones.
+
+        Raises ConfigError for a name that is not declared.
+        """
         names = override or self.target_environments or [e.name for e in self.environments]
         out = []
         for n in names:
@@ -158,15 +181,18 @@ class ProjectConfig:
 
     @property
     def large_table_patterns(self) -> list[str]:
+        """Table names or /regex/ patterns from rules.large_tables, as strings."""
         v = self.rules.get("large_tables") or []
         return [str(x) for x in (v if isinstance(v, list) else [v])]
 
     @property
     def low_traffic_patterns(self) -> list[str]:
+        """Names or /regex/ patterns from rules.low_traffic, as strings."""
         v = self.rules.get("low_traffic") or []
         return [str(x) for x in (v if isinstance(v, list) else [v])]
 
     def severity_override(self, rule: str) -> Severity | None:
+        """Severity set for a rule in rules.severity (exact or trailing-* match), or None."""
         overrides = self.rules.get("severity") or {}
         if rule in overrides:
             return Severity.parse(overrides[rule])
@@ -177,6 +203,7 @@ class ProjectConfig:
         return None
 
     def rule_disabled(self, rule: str) -> bool:
+        """True if rules.disabled lists the rule, exactly or via a trailing-* prefix."""
         for r in self.rules.get("disabled") or []:
             if r == rule or (r.endswith("*") and rule.startswith(r[:-1])):
                 return True
@@ -187,6 +214,7 @@ class ProjectConfig:
 
 
 def find_config(repo_root: str | os.PathLike[str]) -> Path | None:
+    """Return the first known config filename that exists under repo_root, or None."""
     root = Path(repo_root)
     for name in CONFIG_FILENAMES:
         p = root / name
@@ -235,6 +263,11 @@ def load_config(
 
 
 def parse_config(raw: dict[str, Any], *, source: str | None = None) -> ProjectConfig:
+    """Validate a raw config mapping and build a ProjectConfig.
+
+    Loads plugins, folds compact-form check keys into `checks`, and rejects unknown keys,
+    undeclared targets, bad severities/regexes and unknown checks with ConfigError.
+    """
     where = source or "config"
     raw = dict(raw)
 
@@ -332,6 +365,10 @@ def parse_config(raw: dict[str, Any], *, source: str | None = None) -> ProjectCo
 
 
 def _parse_check(check_cls, value: Any, where: str) -> CheckSettings:
+    """Turn one check's config (false/true, adapter name or mapping) into CheckSettings.
+
+    Resolves the adapter (default if unset) and validates its options.
+    """
     if value is None or value is False:
         return CheckSettings(check_cls.name, False, check_cls.default_adapter or "", {})
     if value is True:
@@ -357,6 +394,10 @@ def _parse_check(check_cls, value: Any, where: str) -> CheckSettings:
 
 
 def _parse_environments(value: Any, where: str) -> list[EnvironmentConfig]:
+    """Parse `environments` given as a list or a name->settings mapping.
+
+    Each environment needs a unique name; keys other than name/vars are merged into its vars.
+    """
     if value is None:
         return []
     out: list[EnvironmentConfig] = []
@@ -386,6 +427,7 @@ def _parse_environments(value: Any, where: str) -> list[EnvironmentConfig]:
 
 
 def _parse_gating(value: Any, where: str) -> GatingConfig:
+    """Parse and validate the `gating` section, applying defaults for missing keys."""
     if value is None:
         return GatingConfig()
     if not isinstance(value, dict):
@@ -409,6 +451,7 @@ def _parse_gating(value: Any, where: str) -> GatingConfig:
 
 
 def _parse_waivers(value: Any, where: str) -> list[Waiver]:
+    """Parse the `waivers` list; each needs a rule and reason, and `expires` as YYYY-MM-DD."""
     if value is None:
         return []
     if not isinstance(value, list):
@@ -438,6 +481,7 @@ def _parse_waivers(value: Any, where: str) -> list[Waiver]:
 
 
 def _as_str_list(value: Any, where: str) -> list[str]:
+    """Normalise None, a string or a list of scalars to a list of strings; else ConfigError."""
     if value is None:
         return []
     if isinstance(value, str):

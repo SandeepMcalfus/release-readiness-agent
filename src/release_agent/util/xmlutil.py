@@ -9,12 +9,14 @@ try:  # pragma: no cover - optional hardening
     from defusedxml import ElementTree as _SafeET  # type: ignore
 
     def _fromstring(text: str) -> ET.Element:
+        """Parse XML with defusedxml, which blocks entity-expansion and XXE attacks."""
         return _SafeET.fromstring(text)
 
 except ImportError:  # pragma: no cover
     _DOCTYPE = re.compile(r"<!DOCTYPE[^>[]*(\[[^\]]*\])?>", re.S | re.I)
 
     def _fromstring(text: str) -> ET.Element:
+        """Parse XML with the stdlib after rejecting entity declarations and removing DOCTYPEs."""
         # Refuse entity declarations outright (billion laughs / XXE), keep plain doctypes.
         if "<!ENTITY" in text.upper():
             raise ET.ParseError("XML entity declarations are not allowed")
@@ -22,10 +24,16 @@ except ImportError:  # pragma: no cover
 
 
 class XmlError(ValueError):
+    """Raised when an XML document is empty or cannot be parsed."""
+
     pass
 
 
 def parse(text: str) -> ET.Element:
+    """Parse an XML document into its root element, raising XmlError on failure.
+
+    A leading BOM is dropped; if str input is rejected, it is retried as UTF-8 bytes.
+    """
     if text is None:
         raise XmlError("empty document")
     # ElementTree refuses str input that carries an encoding declaration in some cases
@@ -63,16 +71,19 @@ def attr(el: ET.Element, name: str, default: str | None = None) -> str | None:
 
 
 def children(el: ET.Element, name: str) -> list[ET.Element]:
+    """Direct children of `el` whose local tag name is `name`."""
     return [c for c in el if local(c.tag) == name]
 
 
 def iter_local(el: ET.Element, name: str):
+    """Yield `el` and all its descendants whose local tag name is `name`."""
     for c in el.iter():
         if local(c.tag) == name:
             yield c
 
 
 def text_of(el: ET.Element | None) -> str:
+    """All text inside `el` (including descendants), stripped; empty for None."""
     if el is None:
         return ""
     return "".join(el.itertext()).strip()

@@ -11,6 +11,8 @@ from ..base import Check, register_check
 
 @register_check
 class MigrationsCheck(Check):
+    """Release check for DB migrations; dispatches to the Liquibase or Flyway adapter."""
+
     name = "migrations"
     title = "DB migrations"
     description = (

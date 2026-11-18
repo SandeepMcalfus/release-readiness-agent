@@ -8,6 +8,7 @@ from collections.abc import Iterable
 
 
 def normalize(path: str) -> str:
+    """Repo-relative POSIX form: backslashes to slashes, leading `./` and `/` removed."""
     p = path.replace("\\", "/")
     while p.startswith("./"):
         p = p[2:]
@@ -32,6 +33,7 @@ def _split_alternatives(body: str) -> list[str]:
 
 
 def _matching_brace(pat: str, i: int) -> int:
+    """Index of the `}` closing the `{` at `i`, honouring nesting; -1 if unbalanced."""
     depth = 0
     for j in range(i, len(pat)):
         if pat[j] == "{":
@@ -44,6 +46,10 @@ def _matching_brace(pat: str, i: int) -> int:
 
 
 def _translate(pat: str) -> str:
+    """Translate a glob into an (unanchored) regex fragment.
+
+    Supports `*`, `**`, `?`, `[...]` / `[!...]` classes and nested `{a,b}` alternatives.
+    """
     i, n = 0, len(pat)
     out = []
     while i < n:
@@ -88,6 +94,7 @@ def _translate(pat: str) -> str:
 
 @functools.lru_cache(maxsize=2048)
 def _compile(pattern: str) -> re.Pattern[str]:
+    """Anchored regex for a glob (cached); a slash-free pattern matches at any depth."""
     pat = normalize(pattern)
     # A pattern with no slash matches the basename anywhere (gitignore-like convenience).
     if "/" not in pat:
@@ -96,6 +103,7 @@ def _compile(pattern: str) -> re.Pattern[str]:
 
 
 def glob_match(pattern: str, path: str) -> bool:
+    """True if the normalized `path` matches the glob `pattern`."""
     return bool(_compile(pattern).match(normalize(path)))
 
 
@@ -108,6 +116,7 @@ def _compile_any(patterns: tuple[str, ...]) -> re.Pattern[str] | None:
 
 
 def match_any(patterns: Iterable[str], path: str) -> bool:
+    """True if `path` matches at least one of the globs (False for no patterns)."""
     rx = _compile_any(tuple(patterns))
     return bool(rx and rx.match(normalize(path)))
 
@@ -115,6 +124,7 @@ def match_any(patterns: Iterable[str], path: str) -> bool:
 def filter_paths(
     paths: Iterable[str], include: Iterable[str], exclude: Iterable[str] = ()
 ) -> list[str]:
+    """Normalized paths that match an include glob (any, if none given) and no exclude glob."""
     inc = _compile_any(tuple(include))
     exc = _compile_any(tuple(exclude))
     out = []

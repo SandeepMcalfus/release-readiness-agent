@@ -38,13 +38,17 @@ MAX_FILE_BYTES = 5 * 1024 * 1024
 
 
 class GitRepo:
+    """Thin wrapper that runs git commands in one repository and queries refs and state."""
+
     def __init__(self, root: str | os.PathLike[str]):
+        """Bind to the repository at `root`; raises GitError if git is not on PATH."""
         self.root = Path(root).resolve()
         if shutil.which("git") is None:
             raise GitError("git executable not found on PATH")
 
     @staticmethod
     def _env(env: dict[str, str] | None = None) -> dict[str, str]:
+        """Process environment for git: no terminal prompts, C locale, plus any overrides."""
         full_env = dict(os.environ)
         full_env.setdefault("GIT_TERMINAL_PROMPT", "0")
         full_env["LC_ALL"] = "C"
@@ -60,6 +64,10 @@ class GitRepo:
         env: dict[str, str] | None = None,
         timeout: float = 300,
     ) -> subprocess.CompletedProcess[bytes]:
+        """Run `git <args>` in the repo root and return the completed process.
+
+        Raises GitError on timeout, or on a non-zero exit when `check` is true.
+        """
         full_env = self._env(env)
         try:
             proc = subprocess.run(
@@ -79,12 +87,14 @@ class GitRepo:
         return proc
 
     def out(self, *args: str, check: bool = True) -> str:
+        """Run a git command and return its stdout as stripped text."""
         return self.run(*args, check=check).stdout.decode("utf-8", "replace").strip()
 
     # -- queries -------------------------------------------------------------
 
     @staticmethod
     def is_repo(path: str | os.PathLike[str]) -> bool:
+        """True if git is installed and `path` is inside a git work tree."""
         if shutil.which("git") is None:
             return False
         proc = subprocess.run(
@@ -96,15 +106,23 @@ class GitRepo:
         return proc.returncode == 0 and proc.stdout.strip() == b"true"
 
     def toplevel(self) -> Path:
+        """Top-level directory of the work tree containing the repo root."""
         return Path(self.out("rev-parse", "--show-toplevel"))
 
     def is_shallow(self) -> bool:
+        """True if the repository is a shallow clone."""
         return self.out("rev-parse", "--is-shallow-repository", check=False) == "true"
 
     def has_commits(self) -> bool:
+        """True if HEAD points at a commit (the repository is not empty)."""
         return self.run("rev-parse", "--verify", "-q", "HEAD", check=False).returncode == 0
 
     def resolve(self, ref: str) -> str:
+        """Commit SHA for `ref`.
+
+        Raises GitError if it cannot be resolved, hinting at shallow clones or a missing
+        `origin/` prefix.
+        """
         proc = self.run("rev-parse", "--verify", "-q", f"{ref}^{{commit}}", check=False)
         if proc.returncode != 0:
             hint = ""
@@ -121,21 +139,28 @@ class GitRepo:
         return proc.stdout.decode().strip()
 
     def ref_exists(self, ref: str) -> bool:
+        """True if `ref` resolves to a commit."""
         return self.run("rev-parse", "--verify", "-q", f"{ref}^{{commit}}", check=False).returncode == 0
 
     def merge_base(self, a: str, b: str) -> str | None:
+        """Merge-base commit SHA of `a` and `b`, or None if they share no history."""
         proc = self.run("merge-base", a, b, check=False)
         if proc.returncode != 0:
             return None
         return proc.stdout.decode().strip() or None
 
     def previous_tag(self, ref: str) -> str | None:
+        """Nearest tag reachable from the parent of `ref`, or None if there is none."""
         proc = self.run("describe", "--tags", "--abbrev=0", f"{ref}^", check=False)
         if proc.returncode != 0:
             return None
         return proc.stdout.decode().strip() or None
 
     def default_branch(self, remote: str = "origin") -> str | None:
+        """Name of the default branch, from `<remote>/HEAD` or else a common branch name.
+
+        Falls back to the first of main/master/develop/trunk that exists; None if none do.
+        """
         proc = self.run("symbolic-ref", "-q", f"refs/remotes/{remote}/HEAD", check=False)
         if proc.returncode == 0:
             return proc.stdout.decode().strip().rsplit("/", 1)[-1]
@@ -145,14 +170,17 @@ class GitRepo:
         return None
 
     def current_branch(self) -> str | None:
+        """Checked-out branch name, or None when HEAD is detached."""
         b = self.out("rev-parse", "--abbrev-ref", "HEAD", check=False)
         return None if b in ("", "HEAD") else b
 
     def remote_url(self, remote: str = "origin") -> str | None:
+        """URL configured for `remote`, or None if the remote does not exist."""
         proc = self.run("remote", "get-url", remote, check=False)
         return proc.stdout.decode().strip() if proc.returncode == 0 else None
 
     def is_dirty(self) -> bool:
+        """True if tracked files have uncommitted changes (untracked files are ignored)."""
         return bool(self.out("status", "--porcelain", "--untracked-files=no"))
 
 
@@ -165,21 +193,29 @@ class Snapshot:
     label: str = ""
 
     def list_files(self) -> list[str]:
+        """All file paths in the tree, normalized and relative to its root."""
         raise NotImplementedError
 
     def read_bytes(self, path: str) -> bytes | None:
+        """Raw content of `path`, or None if it is absent or unreadable."""
         raise NotImplementedError
 
     def read_text(self, path: str) -> str | None:
+        """Decoded text content of `path`, or None if it cannot be read."""
         data = self.read_bytes(normalize(path))
         if data is None:
             return None
         return decode_bytes(data)
 
     def exists(self, path: str) -> bool:
+        """True if `path` is a file in this snapshot."""
         return normalize(path) in self._fileset()
 
     def glob(self, include: Iterable[str], exclude: Iterable[str] = ()) -> list[str]:
+        """Files matching any `include` pattern and no exclude pattern (DEFAULT_EXCLUDES added).
+
+        Results are cached per pattern set; a fresh list is returned each call.
+        """
         key = (tuple(include), tuple(exclude))
         cache = self.__dict__.setdefault("_glob_cache", {})
         if key not in cache:
@@ -187,6 +223,7 @@ class Snapshot:
         return list(cache[key])
 
     def _fileset(self) -> set[str]:
+        """Cached set of all file paths, for fast membership tests."""
         cache = getattr(self, "_fs_cache", None)
         if cache is None:
             cache = set(self.list_files())
@@ -195,12 +232,16 @@ class Snapshot:
 
 
 class EmptySnapshot(Snapshot):
+    """Snapshot with no files; the baseline when there is nothing to compare against."""
+
     label = "(empty)"
 
     def list_files(self) -> list[str]:
+        """No files."""
         return []
 
     def read_bytes(self, path: str) -> bytes | None:
+        """Always None: nothing exists in an empty snapshot."""
         return None
 
 
@@ -208,12 +249,18 @@ class DirectorySnapshot(Snapshot):
     """Files on disk. Inside a git repo, honours .gitignore (tracked + untracked-not-ignored)."""
 
     def __init__(self, root: str | os.PathLike[str], git: GitRepo | None = None):
+        """Snapshot the directory `root`; pass `git` to list files the way git sees them."""
         self.root = Path(root).resolve()
         self.git = git
         self.label = "working tree"
         self._files: list[str] | None = None
 
     def list_files(self) -> list[str]:
+        """Sorted files on disk, cached after the first call.
+
+        With git: tracked plus untracked-not-ignored files that still exist. Without git: a
+        directory walk that skips .git, node_modules, .venv, __pycache__ and symlinks.
+        """
         if self._files is not None:
             return self._files
         files: list[str]
@@ -238,6 +285,7 @@ class DirectorySnapshot(Snapshot):
         return self._files
 
     def read_bytes(self, path: str) -> bytes | None:
+        """File content from disk; None if missing, outside the root, or over MAX_FILE_BYTES."""
         p = (self.root / normalize(path)).resolve()
         # Never escape the root through symlinks or "..".
         if self.root not in p.parents and p != self.root:
@@ -257,12 +305,14 @@ class _BlobReader:
     """
 
     def __init__(self, git: GitRepo):
+        """Prepare a reader for `git`; the process is started lazily on the first read."""
         self.git = git
         self.lock = threading.Lock()
         self.proc: subprocess.Popen[bytes] | None = None
         self.broken = False
 
     def _start(self) -> subprocess.Popen[bytes]:
+        """Spawn `git cat-file --batch` and register it to be stopped when the reader dies."""
         proc = subprocess.Popen(
             ["git", "-c", "core.quotepath=off", "cat-file", "--batch"],
             cwd=self.git.root,
@@ -276,6 +326,7 @@ class _BlobReader:
 
     @staticmethod
     def _stop(proc: subprocess.Popen[bytes]) -> None:
+        """Close the process's stdin and wait for it to exit, killing it if that fails."""
         try:
             if proc.stdin:
                 proc.stdin.close()
@@ -308,6 +359,7 @@ class _BlobReader:
 
 
 def _blob_reader(git: GitRepo) -> _BlobReader:
+    """The `_BlobReader` attached to `git`, creating and caching one on first use."""
     reader = getattr(git, "_blob_reader", None)
     if reader is None:
         reader = _BlobReader(git)
@@ -316,7 +368,10 @@ def _blob_reader(git: GitRepo) -> _BlobReader:
 
 
 class GitRefSnapshot(Snapshot):
+    """Tree of a committed git ref, read straight from the object store."""
+
     def __init__(self, git: GitRepo, ref: str):
+        """Resolve `ref` to a commit SHA (raises GitError if it cannot be resolved)."""
         self.git = git
         self.ref = ref
         self.sha = git.resolve(ref)
@@ -326,6 +381,10 @@ class GitRefSnapshot(Snapshot):
         self._cache: dict[str, bytes | None] = {}
 
     def list_files(self) -> list[str]:
+        """Sorted paths in the commit's tree via `git ls-tree`, cached after the first call.
+
+        Also records each blob's object id and size so reads need no per-file lookup.
+        """
         if self._files is None:
             # -l adds object id and size, so reads need no extra git call per file
             out = self.git.run("ls-tree", "-r", "-z", "-l", self.sha).stdout
@@ -343,6 +402,10 @@ class GitRefSnapshot(Snapshot):
         return self._files
 
     def read_bytes(self, path: str) -> bytes | None:
+        """Blob content at this ref, cached; None if absent, a submodule, or too large.
+
+        Uses the shared batch reader, falling back to one `git cat-file` per file if it fails.
+        """
         path = normalize(path)
         if path in self._cache:
             return self._cache[path]
@@ -370,28 +433,36 @@ class GitRefSnapshot(Snapshot):
 
 @dataclass(frozen=True)
 class FileChange:
+    """One changed file: its path, git status letter and, for renames/copies, the old path."""
+
     path: str
     status: str  # A, M, D, R, C, T
     old_path: str | None = None
 
     @property
     def is_added(self) -> bool:
+        """True if the file was added."""
         return self.status == "A"
 
     @property
     def is_deleted(self) -> bool:
+        """True if the file was deleted."""
         return self.status == "D"
 
 
 @dataclass
 class ChangeSet:
+    """Files changed between base and head."""
+
     files: list[FileChange] = field(default_factory=list)
     full_scan: bool = False  # no baseline: every file is treated as added
 
     def paths(self) -> list[str]:
+        """Current paths of all changed files."""
         return [c.path for c in self.files]
 
     def touched(self, include: Iterable[str], exclude: Iterable[str] = ()) -> list[FileChange]:
+        """Changes whose new or old path matches the include/exclude glob patterns."""
         inc, exc = list(include), list(exclude)
         out = []
         for c in self.files:
@@ -401,13 +472,19 @@ class ChangeSet:
         return out
 
     def by_path(self) -> dict[str, FileChange]:
+        """Changes keyed by their current path."""
         return {c.path: c for c in self.files}
 
     def __len__(self) -> int:
+        """Number of changed files."""
         return len(self.files)
 
 
 def _parse_name_status(raw: bytes) -> list[FileChange]:
+    """Parse `git diff -z --name-status` output into FileChange records.
+
+    Renames and copies (R/C) carry both old and new paths; truncated trailing entries are dropped.
+    """
     parts = [p.decode("utf-8", "replace") for p in raw.split(b"\x00")]
     out: list[FileChange] = []
     i = 0

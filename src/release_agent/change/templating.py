@@ -20,12 +20,17 @@ _UNDEFINED = object()
 
 
 def _words(s: str) -> list[str]:
+    """Split text into words at camelCase boundaries and non-alphanumerics (for case filters)."""
     s = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", s)
     s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", s)
     return [w for w in re.split(r"[^A-Za-z0-9]+", s) if w]
 
 
 def _literal(arg: str, where: str) -> Any:
+    """Parse a literal: quoted string, true/false, int or float; none/null/empty give "".
+
+    Anything else raises TemplateError.
+    """
     arg = arg.strip()
     if len(arg) >= 2 and arg[0] == arg[-1] and arg[0] in "'\"":
         return arg[1:-1]
@@ -55,6 +60,7 @@ FILTERS = {
 
 
 def _lookup(name: str, variables: Mapping[str, Any]) -> Any:
+    """Variable value by exact name, else by dotted path into nested mappings, else _UNDEFINED."""
     if name in variables:
         return variables[name]
     cur: Any = variables
@@ -67,6 +73,7 @@ def _lookup(name: str, variables: Mapping[str, Any]) -> Any:
 
 
 def _split_pipes(expr: str) -> list[str]:
+    """Split an expression on `|` outside quotes; raises TemplateError on an unclosed quote."""
     parts, buf, quote = [], [], None
     for ch in expr:
         if quote:
@@ -88,6 +95,11 @@ def _split_pipes(expr: str) -> list[str]:
 
 
 def evaluate(expr: str, variables: Mapping[str, Any], where: str = "template") -> Any:
+    """Evaluate the inside of one `{{ ... }}`: a variable or literal followed by filters.
+
+    `default(...)` replaces an undefined, None or empty value; a still-undefined result
+    raises TemplateError listing the known variables.
+    """
     parts = _split_pipes(expr)
     head, filters = parts[0], parts[1:]
     if not head:
@@ -133,6 +145,7 @@ def render(text: Any, variables: Mapping[str, Any], where: str = "template") -> 
         return evaluate(matches[0].group(1), variables, where)
 
     def repl(m: re.Match[str]) -> str:
+        """Substitute one expression as text, with bools as true/false."""
         v = evaluate(m.group(1), variables, where)
         if isinstance(v, bool):
             return "true" if v else "false"
@@ -142,6 +155,7 @@ def render(text: Any, variables: Mapping[str, Any], where: str = "template") -> 
 
 
 def render_str(text: Any, variables: Mapping[str, Any], where: str = "template") -> str:
+    """Render and always return a string (bools as true/false, None as "")."""
     v = render(text, variables, where)
     if isinstance(v, bool):
         return "true" if v else "false"
@@ -149,6 +163,7 @@ def render_str(text: Any, variables: Mapping[str, Any], where: str = "template")
 
 
 def render_any(value: Any, variables: Mapping[str, Any], where: str = "template") -> Any:
+    """Render strings recursively through lists and dicts (keys too); other values unchanged."""
     if isinstance(value, str):
         return render(value, variables, where)
     if isinstance(value, list):

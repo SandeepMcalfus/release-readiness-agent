@@ -16,6 +16,7 @@ def find_line(text: str | None, needle: str | None, *, start: int = 0) -> int | 
 
 
 def line_of_offset(text: str, offset: int) -> int:
+    """1-based line number of the character at `offset` in text."""
     return text.count("\n", 0, max(0, offset)) + 1
 
 
@@ -45,6 +46,7 @@ def compile_patterns(patterns: list[str] | None, *, flags: int = re.IGNORECASE) 
 
 
 def first_match(patterns: list[re.Pattern], *values: str | None) -> str | None:
+    """Source of the first pattern found in any of the values, or None."""
     for pat in patterns:
         for v in values:
             if v and pat.search(v):
@@ -53,11 +55,13 @@ def first_match(patterns: list[re.Pattern], *values: str | None) -> str | None:
 
 
 def strip_sql_comments(sql: str) -> str:
+    """SQL with `/* ... */` and `--` comments replaced by spaces."""
     sql = re.sub(r"/\*.*?\*/", " ", sql, flags=re.S)
     sql = re.sub(r"--[^\n]*", " ", sql)
     return sql
 
 
 def truncate(s: str, n: int = 200) -> str:
+    """Stripped string cut to at most `n` characters, ending in an ellipsis if shortened."""
     s = s.strip()
     return s if len(s) <= n else s[: n - 1] + "…"

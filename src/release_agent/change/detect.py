@@ -61,6 +61,7 @@ _FLYWAY_NAME = re.compile(r"^(?:[VU]\d[\w.]*|R)__.+\.sql$", re.I)
 
 
 def _read(root: Path, rel: str, limit: int = 1_000_000) -> str:
+    """File text (undecodable bytes replaced), or "" if unreadable or larger than `limit` bytes."""
     try:
         p = root / rel
         if p.stat().st_size > limit:
@@ -72,6 +73,11 @@ def _read(root: Path, rel: str, limit: int = 1_000_000) -> str:
 
 def detect_facts(root: str | Path, *, detectors: list[Detector] | None = None,
                  git: GitRepo | None = None) -> dict[str, Any]:
+    """Detect per-repo facts used as template variables.
+
+    Builtins: build_tool, migration_tool, has_liquibase/has_flyway, liquibase_master/_dir,
+    flyway_dir, flyway_latest_version and db; plus one fact per custom detector.
+    """
     root = Path(root).resolve()
     snap = DirectorySnapshot(root, git if git is not None else (GitRepo(root) if GitRepo.is_repo(root) else None))
     files = filter_paths(snap.list_files(), ["**"], DEFAULT_EXCLUDES)[:20000]
@@ -129,6 +135,11 @@ def detect_facts(root: str | Path, *, detectors: list[Detector] | None = None,
 
 
 def _find_liquibase_master(root: Path, files: list[str]) -> str | None:
+    """Repo-relative path of the Liquibase master changelog, or None.
+
+    Prefers a changelog configured in Spring/liquibase.properties, else the best-ranked
+    conventionally named non-test file that contains `databaseChangeLog`.
+    """
     # 1. explicit Spring / liquibase.properties setting
     for f in filter_paths(files, ("**/application*.yml", "**/application*.yaml",
                                   "**/application*.properties", "**/liquibase.properties")):
@@ -148,6 +159,7 @@ def _find_liquibase_master(root: Path, files: list[str]) -> str | None:
         return None
 
     def rank(f: str) -> tuple[int, int, int, str]:
+        """Sort key: names containing "master" first, then src/main paths, then shortest."""
         n = f.rsplit("/", 1)[-1]
         return (0 if "master" in n else 1, 0 if "src/main" in f else 1, len(f), f)
 
@@ -155,6 +167,11 @@ def _find_liquibase_master(root: Path, files: list[str]) -> str | None:
 
 
 def _detect_db(root: Path, files: list[str], deps_text: str, lb_master: str | None) -> str:
+    """Most likely database the repo targets, by weighted evidence.
+
+    Scores JDBC/URLs/driver classes in non-test config, dependencies and Liquibase `dbms`
+    attributes. H2 only wins when nothing else is found; "unknown" if there is no evidence.
+    """
     score: Counter[str] = Counter()
     for f in filter_paths(files, CONFIG_GLOBS)[:MAX_SCAN]:
         if "/test/" in f or "/tests/" in f:
@@ -190,6 +207,7 @@ def _detect_db(root: Path, files: list[str], deps_text: str, lb_master: str | No
 
 
 def _run_detector(root: Path, files: list[str], d: Detector) -> Any:
+    """First regex match (the configured group) in the detector's files, else its default."""
     matched = sorted(f for f in files if any(glob_match(g, f) for g in d.files))
     for f in matched[:MAX_SCAN]:
         m = d.regex.search(_read(root, f))

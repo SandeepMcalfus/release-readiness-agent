@@ -41,6 +41,10 @@ RULE_TITLES = {
 
 
 def _types(s: dict[str, Any]) -> set[str] | None:
+    """Set of types a schema accepts (`number` implies `integer`), or None if unconstrained.
+
+    A schema with `properties` but no `type` counts as an object.
+    """
     t = s.get("type")
     if t is None:
         if "enum" in s or "const" in s:
@@ -55,12 +59,19 @@ def _types(s: dict[str, Any]) -> set[str] | None:
 
 
 class Comparer:
+    """Walks old and new schemas together, recording narrowing/widening changes in `out`."""
+
     def __init__(self, old_root: Any, new_root: Any):
+        """Keep both document roots (for `$ref` lookup) and start with no results."""
         self.old_root, self.new_root = old_root, new_root
         self.out: list[tuple[str, str, str]] = []  # (rule, direction-broken, message)
         self.seen: set[tuple[int, int]] = set()
 
     def deref(self, s: Any, root: Any, depth: int = 0) -> Any:
+        """Follow local `#/...` `$ref`s within `root`, merging sibling keywords.
+
+        External refs are returned as-is; an unresolvable pointer raises SchemaParseError.
+        """
         while isinstance(s, dict) and isinstance(s.get("$ref"), str) and depth < 32:
             ref = s["$ref"]
             if not ref.startswith("#"):
@@ -81,6 +92,7 @@ class Comparer:
         return s
 
     def merge_allof(self, s: dict[str, Any], root: Any) -> dict[str, Any]:
+        """Flatten `allOf` into one schema: union properties and required, first keyword wins."""
         if not isinstance(s.get("allOf"), list):
             return s
         merged: dict[str, Any] = {k: v for k, v in s.items() if k != "allOf"}
@@ -100,9 +112,15 @@ class Comparer:
         return merged
 
     def add(self, rule: str, broken: str, msg: str) -> None:
+        """Record a change: rule id, the direction it breaks and a message."""
         self.out.append((rule, broken, msg))
 
     def compare(self, a: Any, b: Any, path: str) -> None:
+        """Compare old schema `a` with new schema `b` at `path`, recursing into children.
+
+        Checks boolean schemas, types, enum/const, numeric/length bounds, pattern, object
+        keywords, items and anyOf/oneOf; narrowing breaks backward, widening forward.
+        """
         if not isinstance(a, dict) or not isinstance(b, dict):
             if a is False and b is not False:
                 self.add("type-widened", "forward", f"{path}: schema went from false to accepting values")
@@ -185,6 +203,10 @@ class Comparer:
                     self.add("type-widened", "forward", f"{path}: {kw} branches increased {len(la)} -> {len(lb)}")
 
     def _object(self, a: dict, b: dict, path: str) -> None:
+        """Compare object keywords: required, properties and additionalProperties.
+
+        Also recurses into properties present in both and into dict additionalProperties.
+        """
         pa, pb = a.get("properties") or {}, b.get("properties") or {}
         ra, rb = set(a.get("required") or []), set(b.get("required") or [])
         ap_a, ap_b = a.get("additionalProperties", True), b.get("additionalProperties", True)
@@ -215,11 +237,14 @@ class Comparer:
 
 
 def _num(v: Any) -> bool:
+    """True for an int or float value that is not a bool."""
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
 @SchemasCheck.adapter("json-schema")
 class JsonSchemaAdapter(SchemaAdapter):
+    """Schema adapter for JSON Schema files; one definition per file."""
+
     kind = "JSON Schema"
     OPTIONS = {
         "paths": Opt(
@@ -230,6 +255,10 @@ class JsonSchemaAdapter(SchemaAdapter):
     }
 
     def load(self, text: str, path: str) -> list[Definition]:
+        """Parse a JSON file into a single `file:<path>` definition if it looks like a schema.
+
+        JSON without schema keywords is skipped; the fingerprint ignores descriptive keys.
+        """
         try:
             js = json.loads(text)
         except json.JSONDecodeError as exc:
@@ -243,6 +272,10 @@ class JsonSchemaAdapter(SchemaAdapter):
         return [Definition(f"file:{path}", js, fp, str(label))]
 
     def compare(self, old, new, base_side, head_side, directions, mode):  # noqa: ANN001
+        """Run the Comparer and turn changes breaking an enforced direction into Issues.
+
+        pattern-changed is MEDIUM, everything else HIGH; bad `$ref`s give a parse-error issue.
+        """
         if not directions:
             return []
         c = Comparer(old.value, new.value)
@@ -265,6 +298,7 @@ class JsonSchemaAdapter(SchemaAdapter):
 
 
 def _strip(js: Any) -> Any:
+    """Copy of the JSON without description, title, examples and $comment (for fingerprints)."""
     if isinstance(js, dict):
         return {k: _strip(v) for k, v in js.items() if k not in ("description", "title", "examples", "$comment")}
     if isinstance(js, list):

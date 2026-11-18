@@ -14,20 +14,28 @@ API = {"api-version": "7.0"}
 
 
 def _branch(ref: str | None) -> str:
+    """Branch name with any `refs/heads/` prefix removed ("" for None)."""
     ref = ref or ""
     return ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
 
 
 class AzureDevOpsHost(GitHost):
+    """Azure DevOps Repos adapter (REST API 7.0)."""
+
     kind = "azure"
     max_body = 4000  # Azure DevOps rejects longer PR descriptions
     TOKEN_ENV = ("AZURE_DEVOPS_TOKEN", "SYSTEM_ACCESSTOKEN")
 
     @staticmethod
     def default_api_url(remote: RemoteInfo) -> str:
+        """`https://dev.azure.com/<organization>`."""
         return f"https://dev.azure.com/{urllib.parse.quote(remote.organization or '')}"
 
     def auth_headers(self) -> dict[str, str]:
+        """Basic auth from a PAT (explicit or AZURE_DEVOPS_TOKEN), else Bearer SYSTEM_ACCESSTOKEN.
+
+        Raises BackendError when neither is available.
+        """
         pat = self._token or os.environ.get("AZURE_DEVOPS_TOKEN")
         if pat:
             return {"Authorization": "Basic " + base64.b64encode(f":{pat}".encode()).decode()}

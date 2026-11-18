@@ -33,6 +33,11 @@ MAX_TOPIC_LEN = 249
 
 
 def _names_from_collection(v: Any) -> list[str]:
+    """Topic names from a topic-list value.
+
+    Accepts a comma/space-separated string, a list of names or topic dicts, or a dict keyed by
+    topic name (or of name-keyed entries); empty names are dropped.
+    """
     out: list[str] = []
     if isinstance(v, str):
         out.extend(t for t in re.split(r"[,\s]+", v.strip()) if t)
@@ -65,6 +70,10 @@ def _names_from_collection(v: Any) -> list[str]:
 
 
 def _topic_container(obj: Any, key: str, top: bool, depth: int = 0) -> list[str]:
+    """Topic names under the first `key` found in each branch of a nested structure.
+
+    A top-level list is read as the topic list itself; recursion stops after 8 levels.
+    """
     if depth > 8:
         return []
     if isinstance(obj, dict):
@@ -87,6 +96,11 @@ def _topic_container(obj: Any, key: str, top: bool, depth: int = 0) -> list[str]
 
 
 def extract_topics(doc: Any, topic_key: str) -> list[str]:
+    """Topic names declared by one YAML/JSON document.
+
+    Handles Strimzi KafkaTopic CRs, `kind: List`, ConfigMaps (embedded JSON/YAML or
+    topic-named keys) and plain documents holding a `topic_key` list.
+    """
     if not isinstance(doc, (dict, list)):
         return []
     if isinstance(doc, dict):
@@ -123,6 +137,8 @@ def extract_topics(doc: Any, topic_key: str) -> list[str]:
 
 @MessagingCheck.adapter("kafka")
 class KafkaAdapter(BrokerAdapter):
+    """Kafka topics declared in kafka.yaml / KafkaTopic CRs vs. topics used in code and config."""
+
     KINDS = ("topic",)
     DECL_OPTION = "topics"
     LABEL = "kafka.yaml"
@@ -146,6 +162,7 @@ class KafkaAdapter(BrokerAdapter):
     }
 
     def parse_declarations(self, path: str, text: str, decl: Declarations) -> None:
+        """Add every topic declared in a JSON or (templated) YAML file to `decl`."""
         if path.endswith(".json"):
             docs = [json.loads(text)]
         else:
@@ -155,6 +172,7 @@ class KafkaAdapter(BrokerAdapter):
                 decl.add("topic", name, path, find_line(text, name))
 
     def validate_name(self, kind: str, name: str) -> str | None:
+        """Kafka topic naming rules: not '.'/'..', at most 249 chars, only [A-Za-z0-9._-]."""
         if name in (".", ".."):
             return "'.' and '..' are not allowed as topic names"
         if len(name) > MAX_TOPIC_LEN:
@@ -167,6 +185,7 @@ class KafkaAdapter(BrokerAdapter):
         return None
 
     def collision(self, kind: str, name: str, names: set[str]) -> str | None:
+        """Another topic that equals `name` once '.' and '_' are treated alike, or None."""
         key = name.replace(".", "_")
         for other in sorted(names):
             if other != name and other.replace(".", "_") == key:
@@ -174,12 +193,15 @@ class KafkaAdapter(BrokerAdapter):
         return None
 
     def undeclared_severity(self, kind: str) -> Severity:
+        """LOW when the broker auto-creates topics, otherwise HIGH."""
         return Severity.LOW if self.options["auto_create_topics"] else Severity.HIGH
 
     def ok_summary(self, label: str) -> str:
+        """Check summary when nothing above INFO was found."""
         return f"Topics match {label}"
 
     def config_refs(self, ckey: str, value: Any) -> list[tuple[str, str]]:
+        """Topics from Spring Cloud Stream binding destinations and the default template topic."""
         if value is None or isinstance(value, (dict, list)):
             return []
         if re.fullmatch(r"spring\.cloud\.stream\.bindings\.[^.]+\.destination", ckey) or ckey in (
@@ -190,12 +212,18 @@ class KafkaAdapter(BrokerAdapter):
 
     # ------------------------------------------------------------------ code
     def code_refs(self, path: str, text: str) -> list[Ref]:
+        """Topic references in JVM, Python, JS/TS and Go source.
+
+        Covers listeners, producer sends, consumers/subscriptions and topic creation
+        (NewTopic, TopicBuilder, createTopics), the latter marked as `declares`.
+        """
         consts = constants(path, text)
         out: list[Ref] = []
 
         def add(
             tok: str | None, offset: int, *, declares: bool = False, pattern: bool = False
         ) -> None:
+            """Resolve `tok` and, if it yields a name, record a topic Ref at `offset`."""
             name = resolve_token(tok, consts)
             if name:
                 out.append(
@@ -210,6 +238,7 @@ class KafkaAdapter(BrokerAdapter):
                 )
 
         def first_arg(m: re.Match[str], kw: str | None = None) -> str | None:
+            """Keyword `kw` (if given and present) or else the first positional arg of the call."""
             args = split_args(balanced(text, m.end() - 1))
             if kw:
                 v = kwarg(args, kw)

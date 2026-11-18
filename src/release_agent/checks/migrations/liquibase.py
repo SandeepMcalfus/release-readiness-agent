@@ -111,6 +111,11 @@ NON_CHANGE_TAGS = {
 
 @dataclass
 class Change:
+    """One change inside a changeset (e.g. createTable, sql) with its attrs, columns and SQL.
+
+    `canonical` is a whitespace-normalized form of the change used for checksum comparison.
+    """
+
     type: str
     attrs: dict[str, str] = field(default_factory=dict)
     columns: list[dict[str, str]] = field(default_factory=list)
@@ -122,6 +127,8 @@ class Change:
 
 @dataclass
 class LBChangeSet:
+    """A Liquibase changeset parsed from any changelog format, plus its run attributes."""
+
     file: str
     author: str
     id: str
@@ -142,24 +149,33 @@ class LBChangeSet:
 
     @property
     def identity_path(self) -> str:
+        """Path Liquibase records for the changeset: logicalFilePath if set, else the file."""
         return self.logical_path or self.file
 
     @property
     def key(self) -> tuple[str, str, str]:
+        """(identity_path, author, id): the changeset's identity in DATABASECHANGELOG."""
         return (self.identity_path, self.author, self.id)
 
     @property
     def checksum(self) -> str:
+        """SHA-256 of the canonical changes plus referenced file contents (not Liquibase's own).
+
+        Used only to detect edits between base and head.
+        """
         body = "\n".join(c.canonical for c in self.changes) + self.extra_canonical
         return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
     @property
     def label(self) -> str:
+        """Display name for findings: the changeset id."""
         return self.id
 
 
 @dataclass
 class Include:
+    """An include (one file) or includeAll (a directory) reference in a changelog."""
+
     ref: str
     relative: bool
     kind: str  # "file" | "all"
@@ -169,6 +185,11 @@ class Include:
 
 @dataclass
 class ChangelogFile:
+    """Parse result for one file: its changesets and includes, or a parse error.
+
+    is_changelog is False for files that aren't Liquibase changelogs (e.g. plain .sql).
+    """
+
     path: str
     fmt: str
     is_changelog: bool = False
@@ -181,6 +202,8 @@ class ChangelogFile:
 
 @dataclass
 class Model:
+    """All changelogs parsed at one ref, the master changelogs and what they reach."""
+
     files: dict[str, ChangelogFile] = field(default_factory=dict)
     masters: list[str] = field(default_factory=list)
     reachable: set[str] | None = None
@@ -188,6 +211,7 @@ class Model:
     raw_included: set[str] = field(default_factory=set)
 
     def changesets(self) -> list[LBChangeSet]:
+        """Every parsed changeset, plus a pseudo changeset per included plain .sql file."""
         out: list[LBChangeSet] = []
         for f in self.files.values():
             out.extend(f.changesets)
@@ -197,10 +221,12 @@ class Model:
 
 
 def _ws(s: str | None) -> str:
+    """Collapse runs of whitespace to single spaces; None becomes ""."""
     return " ".join((s or "").split())
 
 
 def _bool(v: Any, default: bool) -> bool:
+    """Read a changelog boolean ("true"/"yes"/"1"); `default` when the attribute is absent."""
     if v is None:
         return default
     if isinstance(v, bool):
@@ -209,6 +235,7 @@ def _bool(v: Any, default: bool) -> bool:
 
 
 def _raw_changeset(f: ChangelogFile) -> LBChangeSet:
+    """Pseudo changeset (id "raw") wrapping a plain .sql file pulled in by an include."""
     ch = Change("sql", sql=f.raw_sql, canonical="sql|" + _ws(f.raw_sql))
     return LBChangeSet(
         file=f.path,
@@ -225,6 +252,10 @@ def _raw_changeset(f: ChangelogFile) -> LBChangeSet:
 
 
 def parse_changelog(path: str, text: str) -> ChangelogFile:
+    """Parse a changelog by extension (XML, YAML/JSON, SQL).
+
+    Parser exceptions become a ChangelogFile with `error` set instead of propagating.
+    """
     ext = posixpath.splitext(path)[1].lower()
     try:
         if ext == ".xml":
@@ -242,6 +273,7 @@ def parse_changelog(path: str, text: str) -> ChangelogFile:
 
 
 def _xml_canonical(el) -> str:  # noqa: ANN001
+    """Namespace-free, whitespace-normalized serialization of an element and its children."""
     tag = xmlutil.local(el.tag)
     attrs = ",".join(f"{xmlutil.local(k)}={_ws(v)}" for k, v in sorted(el.attrib.items()))
     text = _ws(el.text)
@@ -250,6 +282,7 @@ def _xml_canonical(el) -> str:  # noqa: ANN001
 
 
 def _xml_change(el) -> Change:  # noqa: ANN001
+    """Build a Change from an XML change element: attrs, columns (with constraints), where, SQL."""
     ctype = xmlutil.local(el.tag)
     attrs = {xmlutil.local(k): v for k, v in el.attrib.items()}
     columns = []
@@ -270,6 +303,11 @@ def _xml_change(el) -> Change:  # noqa: ANN001
 
 
 def _parse_xml(path: str, text: str) -> ChangelogFile:
+    """Parse an XML changelog: changesets (with line numbers) and include/includeAll entries.
+
+    Non-changelog XML yields is_changelog=False; a syntax error is reported only if the text
+    mentions databaseChangeLog.
+    """
     try:
         root = xmlutil.parse(text)
     except xmlutil.XmlError as exc:
@@ -337,6 +375,7 @@ def _parse_xml(path: str, text: str) -> ChangelogFile:
 
 
 def _canon_obj(obj: Any) -> Any:
+    """Copy of a YAML/JSON value with string keys and whitespace-normalized strings."""
     if isinstance(obj, dict):
         return {str(k): _canon_obj(v) for k, v in obj.items()}
     if isinstance(obj, list):
@@ -347,6 +386,7 @@ def _canon_obj(obj: Any) -> Any:
 
 
 def _struct_change(item: Any) -> Change | None:
+    """Build a Change from a YAML/JSON `{changeType: body}` entry; None if malformed."""
     if not isinstance(item, dict) or len(item) != 1:
         return None
     ctype, body = next(iter(item.items()))
@@ -383,6 +423,7 @@ def _struct_change(item: Any) -> Change | None:
 
 
 def _parse_structured(path: str, text: str, ext: str) -> ChangelogFile:
+    """Parse a YAML or JSON changelog: changesets (lines found by id search) and includes."""
     fmt = "json" if ext == ".json" else "yaml"
     try:
         data = json.loads(text) if fmt == "json" else load_one(text, tolerate_templates=False)
@@ -483,6 +524,11 @@ _KV = re.compile(r"([A-Za-z]+):(\"[^\"]*\"|'[^']*'|\S+)")
 
 
 def _parse_sql(path: str, text: str) -> ChangelogFile:
+    """Parse a formatted-SQL changelog into one sql Change per `--changeset` block.
+
+    Rollback, comment, validCheckSum and precondition lines are blanked out of the body.
+    Without the `--liquibase formatted sql` header the file is kept as raw_sql.
+    """
     first = next((ln for ln in text.splitlines() if ln.strip()), "")
     if not _FORMATTED_HEADER.match(first):
         return ChangelogFile(path, "sql", False, raw_sql=text)
@@ -492,6 +538,7 @@ def _parse_sql(path: str, text: str) -> ChangelogFile:
     in_block_rollback = False
 
     def finish() -> None:
+        """Close the current changeset: store its collected body as a sql Change."""
         if current is None:
             return
         sql = "\n".join(body).rstrip()  # keep leading blank lines so offsets stay exact
@@ -562,6 +609,7 @@ def _parse_sql(path: str, text: str) -> ChangelogFile:
 
 
 def _clean_ref(ref: str) -> str:
+    """Normalized include path with any classpath*:, classpath: or file: prefix removed."""
     r = ref.strip()
     for p in ("classpath*:", "classpath:", "file:"):
         if r.startswith(p):
@@ -570,6 +618,11 @@ def _clean_ref(ref: str) -> str:
 
 
 def resolve_file(ref: str, from_file: str, relative: bool, files: set[str]) -> str | None:
+    """Repo path an include/file reference points to, or None if not found.
+
+    Tries relative-to-includer and repo-root paths, then any file ending in the reference
+    (classpath style), preferring the one closest to `from_file`.
+    """
     r = _clean_ref(ref)
     if not r:
         return None
@@ -593,6 +646,10 @@ def resolve_file(ref: str, from_file: str, relative: bool, files: set[str]) -> s
 
 
 def resolve_dir(ref: str, from_file: str, relative: bool, files: set[str]) -> list[str]:
+    """Sorted changelog files an includeAll directory reference expands to.
+
+    Falls back to any directory ending in the reference, keeping the root nearest `from_file`.
+    """
     r = _clean_ref(ref).rstrip("/")
     here = posixpath.dirname(from_file)
     rel = normalize(posixpath.normpath(posixpath.join(here, r))) if here else r
@@ -618,7 +675,10 @@ def resolve_dir(ref: str, from_file: str, relative: bool, files: set[str]) -> li
 
 
 class _Collector:
+    """Builds the changelog Model for one snapshot (git ref)."""
+
     def __init__(self, snapshot, include: list[str], exclude: list[str], master_opt: list[str]):  # noqa: ANN001
+        """Store the snapshot, path filters and configured master changelogs."""
         self.snap = snapshot
         self.include = include
         self.exclude = exclude
@@ -628,6 +688,7 @@ class _Collector:
         self.master_configured_missing: list[str] = []
 
     def parse(self, path: str) -> ChangelogFile | None:
+        """Parse and cache a changelog-extension file; None if not one or unreadable."""
         if path in self.model.files:
             return self.model.files[path]
         if not path.lower().endswith(CHANGELOG_EXTS):
@@ -640,6 +701,10 @@ class _Collector:
         return cf
 
     def find_masters(self) -> list[str]:
+        """Master changelog paths: configured ones, else Spring config, else name globs.
+
+        Configured paths that don't resolve are recorded in master_configured_missing.
+        """
         if self.master_opt:
             out = []
             for m in self.master_opt:
@@ -668,6 +733,10 @@ class _Collector:
         return sorted(set(found))
 
     def build(self, track_missing: bool) -> Model:
+        """Parse all changelogs, walk includes from the masters and resolve referenced files.
+
+        With track_missing, unresolved non-optional includes are recorded as missing.
+        """
         for p in filter_paths(self.all_files, self.include, self.exclude):
             self.parse(p)
         masters = self.find_masters()
@@ -760,6 +829,10 @@ _SQL_FILE_TYPES = ("sqlFile", "createProcedure")
 
 
 def dbms_applies(dbms: str, dialect: str | None) -> bool:
+    """Whether a changeset's dbms attribute (e.g. "postgresql,!h2", all, none) covers dialect.
+
+    True when either is unknown/empty.
+    """
     if not dbms or dialect is None:
         return True
     items = [normalize_dialect(x.strip().lstrip("!")) or "" for x in dbms.split(",") if x.strip()]
@@ -779,6 +852,7 @@ def dbms_applies(dbms: str, dialect: str | None) -> bool:
 
 
 def _truthy(v: str | None) -> bool:
+    """True for "true"/"1"/"yes" (any case); False for None or anything else."""
     return str(v).strip().lower() in ("true", "1", "yes") if v is not None else False
 
 
@@ -803,12 +877,18 @@ def changeset_created_tables(changesets: list[LBChangeSet]) -> set[str]:
 
 
 def change_risks(cs: LBChangeSet, dialect: str | None) -> list[SqlRisk]:
+    """Deploy risks of a changeset from its change types and any SQL it runs.
+
+    Flags drops, renames, unbounded delete/update, type changes, NOT NULL without default,
+    unique/index locking, opaque or missing-file changes; SQL goes through analyze_sql.
+    """
     out: list[SqlRisk] = []
     line = cs.line or 0
 
     from .sql import ACTION_DESTRUCTIVE, ACTION_LOCK, ACTION_RENAME, normalize_table, unique_risk
 
     def add(rule: str, sev: Severity, op: str, msg: str, action: str, *, scans: bool = False) -> None:
+        """Append a risk for the current change, taking its table from the change attrs."""
         tbl = normalize_table(a.get("tableName") or a.get("baseTableName"))
         if tbl and a.get("schemaName"):
             tbl = normalize_table(f"{a.get('schemaName')}.{tbl}")
@@ -1013,6 +1093,7 @@ def change_risks(cs: LBChangeSet, dialect: str | None) -> list[SqlRisk]:
 
 
 def needs_rollback(cs: LBChangeSet) -> bool:
+    """True if the changeset has no rollback and a change Liquibase can't auto-roll back."""
     if cs.has_rollback:
         return False
     return any(ch.type not in AUTO_ROLLBACK for ch in cs.changes)
@@ -1022,6 +1103,7 @@ def needs_rollback(cs: LBChangeSet) -> bool:
 
 
 def _as_list(v: Any) -> list[str]:
+    """Option value as a list: None -> [], a string -> [string], else list(v)."""
     if v is None:
         return []
     return [v] if isinstance(v, str) else list(v)
@@ -1036,6 +1118,7 @@ _CHANGELOG_RELATED_EXTS = (
 
 
 def _may_affect_changelogs(changes, include: list[str]) -> bool:  # noqa: ANN001
+    """Whether any changed path could be a changelog or a file a changeset reads."""
     for c in changes:
         for p in (c.path, c.old_path):
             if p and (p.lower().endswith(_CHANGELOG_RELATED_EXTS) or match_any(include, p)):
@@ -1044,6 +1127,8 @@ def _may_affect_changelogs(changes, include: list[str]) -> bool:  # noqa: ANN001
 
 
 class LiquibaseAdapter(Adapter):
+    """Migrations adapter for Liquibase changelogs (XML, YAML, JSON, formatted SQL)."""
+
     OPTIONS = {
         "paths": Opt(list, DEFAULT_PATHS, "Globs of changelog files", item_type=str),
         "exclude": Opt(list, DEFAULT_EXCLUDE, "Globs to ignore", item_type=str),
@@ -1055,6 +1140,11 @@ class LiquibaseAdapter(Adapter):
     }
 
     def run(self, ctx: CheckContext) -> list[Finding]:
+        """Compare base and head changelog models and report structural and risk findings.
+
+        Covers parse errors, duplicates, missing includes/masters, edited/deleted changesets,
+        unincluded changelogs, and low-traffic, DDL and rollback risks of new changesets.
+        """
         o = self.options
         ws = ctx.workspace
         include = list(o["paths"])

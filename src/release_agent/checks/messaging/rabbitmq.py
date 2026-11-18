@@ -29,6 +29,7 @@ from .common import (
 
 
 def _names(v: Any) -> list[str]:
+    """Names from a queues/exchanges value: comma string, list of names/dicts, or keyed dict."""
     out = []
     if isinstance(v, str):
         out.extend(x.strip() for x in v.split(",") if x.strip())
@@ -49,6 +50,10 @@ def _names(v: Any) -> list[str]:
 
 
 def _walk(obj: Any, decl: Declarations, path: str, text: str, depth: int = 0) -> None:
+    """Recursively add queues, exchanges and bindings found in a definitions document to `decl`.
+
+    ConfigMap data values holding JSON or YAML are parsed and walked; stops after 8 levels.
+    """
     if depth > 8:
         return
     if isinstance(obj, dict):
@@ -92,6 +97,8 @@ def _walk(obj: Any, decl: Declarations, path: str, text: str, depth: int = 0) ->
 
 @MessagingCheck.adapter("rabbitmq")
 class RabbitMQAdapter(BrokerAdapter):
+    """RabbitMQ queues/exchanges in broker definitions vs. those used in code and config."""
+
     KINDS = ("queue", "exchange")
     DECL_OPTION = "definitions"
     LABEL = "RabbitMQ definitions"
@@ -123,6 +130,7 @@ class RabbitMQAdapter(BrokerAdapter):
     }
 
     def parse_declarations(self, path: str, text: str, decl: Declarations) -> None:
+        """Add queues, exchanges and bindings from a JSON or (templated) YAML file to `decl`."""
         if path.endswith(".json"):
             docs = [json.loads(text)]
         else:
@@ -131,12 +139,18 @@ class RabbitMQAdapter(BrokerAdapter):
             _walk(d, decl, path, text)
 
     def ok_summary(self, label: str) -> str:
+        """Check summary when nothing above INFO was found."""
         return f"Queues and exchanges match {label}"
 
     def custom_kind(self) -> str:
+        """Names captured by user `code_patterns` are treated as queues."""
         return "queue"
 
     def config_refs(self, ckey: str, value: Any) -> list[tuple[str, str]]:
+        """Exchanges from stream binding destinations and the template exchange.
+
+        Also the template default receive queue as a queue (the routing key yields nothing).
+        """
         if value is None or isinstance(value, (dict, list)):
             return []
         v = str(value).strip()
@@ -158,6 +172,10 @@ class RabbitMQAdapter(BrokerAdapter):
     def extra_issues(
         self, ctx, env, head: Declarations, base: Declarations, names
     ) -> list[Issue]:  # noqa: ANN001
+        """`dangling-binding` (MEDIUM) for new bindings whose source or destination is undeclared.
+
+        Unchanged bindings are skipped unless this is a full scan; `amq.*` sources are exempt.
+        """
         out: list[Issue] = []
         base_keys = {(b["source"], b["destination"], b["destination_type"]) for b in base.bindings}
         for b in head.bindings:
@@ -192,18 +210,26 @@ class RabbitMQAdapter(BrokerAdapter):
 
     # ------------------------------------------------------------------ code
     def code_refs(self, path: str, text: str) -> list[Ref]:
+        """Queue/exchange references in JVM, Python and JS/TS source.
+
+        Covers listeners, sends/publishes, consumes and bindings; declarations in code
+        (Queue/Exchange builders, queue_declare, assertQueue, ...) are marked as `declares`.
+        """
         consts = constants(path, text)
         out: list[Ref] = []
 
         def add(kind: str, tok: str | None, offset: int, *, declares: bool = False) -> None:
+            """Resolve `tok` and, if it yields a non-empty name, record a Ref at `offset`."""
             name = resolve_token(tok, consts)
             if name is not None and name != "":
                 out.append(Ref(kind, name, path, line_at(text, offset), declares=declares))
 
         def args_of(m: re.Match[str]) -> list[str]:
+            """Arguments of the call whose opening parenthesis ends match `m`."""
             return split_args(balanced(text, m.end() - 1))
 
         def first(m: re.Match[str], kw: str | None = None) -> str | None:
+            """Keyword `kw` (if given and present) or else the first positional arg of the call."""
             a = args_of(m)
             if kw:
                 v = kwarg(a, kw)
@@ -213,6 +239,10 @@ class RabbitMQAdapter(BrokerAdapter):
             return p[0] if p else None
 
         def publish(m: re.Match[str], ex_kw: str, rk_kw: str, min_args: int) -> None:
+            """Record a publish call's target exchange.
+
+            On the default exchange ("") the routing key is recorded as the queue instead.
+            """
             a = args_of(m)
             p = positional(a)
             ex = kwarg(a, ex_kw) or (p[0] if len(p) >= min_args else None)

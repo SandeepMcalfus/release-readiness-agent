@@ -27,6 +27,7 @@ class BackendError(ReleaseAgentError):
     exit_code = 3
 
     def __init__(self, message: str, *, retryable: bool = False, status: int | None = None):
+        """Record whether the failure is worth retrying and the HTTP status, if any."""
         super().__init__(message)
         self.retryable = retryable
         self.status = status

@@ -17,6 +17,7 @@ class _UniqueKeyLoader(yaml.SafeLoader):
 
 
 def _construct_mapping(loader, node, deep=False):
+    """Build a dict from a mapping node; later duplicate keys win, unhashable keys become str."""
     loader.flatten_mapping(node)
     mapping = {}
     for key_node, value_node in node.value:
@@ -35,6 +36,7 @@ _UniqueKeyLoader.add_constructor(
 
 
 def _strip_unknown_tags(loader, tag_suffix, node):
+    """Construct a custom-tagged node as a plain scalar, list or dict, ignoring the tag."""
     if isinstance(node, yaml.ScalarNode):
         return loader.construct_scalar(node)
     if isinstance(node, yaml.SequenceNode):
@@ -61,6 +63,7 @@ def detemplate(text: str) -> tuple[str, dict[str, str]]:
         counter = len(mapping)
 
         def repl(m: re.Match[str]) -> str:
+            """Swap one template expression for a numbered placeholder and record it."""
             nonlocal counter
             key = f"{TEMPLATE_PLACEHOLDER}{counter}__"
             counter += 1
@@ -86,6 +89,7 @@ def load_documents(text: str, *, tolerate_templates: bool = True) -> list[Any]:
 
 
 def load_one(text: str, *, tolerate_templates: bool = True) -> Any:
+    """First non-empty YAML document in text, or None if there is none."""
     docs = load_documents(text, tolerate_templates=tolerate_templates)
     if not docs:
         return None
@@ -112,6 +116,7 @@ def flatten(data: Any, prefix: str = "", *, list_index: bool = False) -> dict[st
 
 
 def get_path(data: Any, dotted: str, default: Any = None) -> Any:
+    """Value at a dotted path (numeric parts index lists), or `default` if any step is missing."""
     cur = data
     for part in dotted.split("."):
         if isinstance(cur, dict) and part in cur:
@@ -140,4 +145,5 @@ def deep_merge(base: Any, override: Any) -> Any:
 
 
 def dump(data: Any) -> str:
+    """Serialize data as block-style YAML, keeping key order and Unicode characters."""
     return yaml.safe_dump(data, sort_keys=False, default_flow_style=False, allow_unicode=True)

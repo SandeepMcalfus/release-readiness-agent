@@ -25,6 +25,10 @@ LOAD_ERRORS: dict[str, str] = {}
 
 
 def load_builtin_checks() -> None:
+    """Import every built-in check module and entry-point plugin once, registering their checks.
+
+    Failures are logged (built-in ones also recorded in LOAD_ERRORS) rather than raised.
+    """
     global _loaded
     if _loaded:
         return
@@ -47,6 +51,7 @@ def load_builtin_checks() -> None:
 
 
 def load_plugin_modules(modules: list[str]) -> None:
+    """Import the plugin modules listed in config; raise ConfigError if any fails to import."""
     for mod in modules:
         try:
             importlib.import_module(mod)

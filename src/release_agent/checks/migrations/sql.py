@@ -30,6 +30,7 @@ DIALECTS = ("auto", "postgresql", "mysql", "oracle", "mssql")
 
 
 def normalize_dialect(value: str | None) -> str | None:
+    """Canonical dialect name via DIALECT_ALIASES (e.g. "pg" -> "postgresql"); None if empty."""
     if not value:
         return None
     return DIALECT_ALIASES.get(str(value).strip().lower(), str(value).strip().lower())
@@ -37,6 +38,8 @@ def normalize_dialect(value: str | None) -> str | None:
 
 @dataclass
 class SqlStatement:
+    """One statement split from a SQL script, with its masked form and position."""
+
     text: str  # original text (stripped)
     masked: str  # comments/literals blanked, whitespace collapsed, upper-cased
     offset: int  # offset of the statement in the script
@@ -45,6 +48,8 @@ class SqlStatement:
 
 @dataclass
 class SqlRisk:
+    """A deploy risk found in a SQL statement; turned into a finding by risks_to_findings."""
+
     rule: str  # rule suffix, e.g. "destructive"
     severity: Severity
     op: str  # short operation label, e.g. "DROP TABLE orders"
@@ -70,6 +75,7 @@ def mask_sql(sql: str, *, backslash_escapes: bool = False) -> str:
     n = len(sql)
 
     def blank(a: int, b: int) -> None:
+        """Replace out[a:b] with spaces, keeping newlines."""
         for k in range(a, min(b, n)):
             if out[k] != "\n":
                 out[k] = " "
@@ -128,6 +134,10 @@ _TERMINATOR_LINE = re.compile(r"^[ \t]*(/|GO)[ \t]*$", re.M | re.I)
 
 
 def split_statements(sql: str, *, dialect: str | None = None) -> list[SqlStatement]:
+    """Split a script into statements on ';' outside comments, literals and identifiers.
+
+    A line holding only '/' (Oracle) or 'GO' (SQL Server) also ends a statement.
+    """
     if not sql:
         return []
     masked = mask_sql(sql, backslash_escapes=(dialect == "mysql"))
@@ -161,6 +171,7 @@ def sql_comments(sql: str) -> str:
 
 
 def _split_top_level(s: str, sep: str = ",") -> list[str]:
+    """Split on `sep` outside parentheses, stripping each part (e.g. ALTER TABLE actions)."""
     parts, depth, cur = [], 0, []
     for ch in s:
         if ch == "(":
@@ -315,6 +326,7 @@ def unique_risk(table: str | None, op: str) -> SqlRisk:
 
 
 def uses_concurrently(sql: str) -> bool:
+    """True if any statement uses the CONCURRENTLY keyword outside comments and literals."""
     return any(re.search(r"\bCONCURRENTLY\b", st.masked) for st in split_statements(sql or ""))
 
 
@@ -328,14 +340,20 @@ def _risk(
     table: str | None = None,
     scans: bool = False,
 ) -> SqlRisk:
+    """SqlRisk with no statement/line yet (filled in by the caller) and a normalized table."""
     return SqlRisk(rule, sev, op, message, action, "", 0, normalize_table(table), scans)
 
 
 def _name(raw: str) -> str:
+    """Identifier without surrounding quotes/backticks/brackets, lower-cased."""
     return raw.strip().strip('"`[]').lower()
 
 
 def _classify(m: str, dialect: str | None) -> list[SqlRisk]:
+    """Risks for one masked statement: drops, truncates, unbounded DML, renames, index/lock DDL.
+
+    ALTER TABLE is delegated to _alter_table_risks and CREATE INDEX to _index_risk.
+    """
     out: list[SqlRisk] = []
     # m is upper-cased, whitespace-collapsed, comments/literals masked
     if re.match(r"^DROP\s+TABLE\b", m):
@@ -456,6 +474,10 @@ def _classify(m: str, dialect: str | None) -> list[SqlRisk]:
 
 
 def _index_risk(m: str, dialect: str | None) -> list[SqlRisk]:
+    """locking-ddl risk for a CREATE INDEX that isn't CONCURRENTLY/ONLINE.
+
+    MEDIUM on PostgreSQL and Oracle, none on MySQL (online by default), LOW if dialect unknown.
+    """
     online = "CONCURRENTLY" in m or re.search(r"\bONLINE\b", m)
     if online:
         return []
@@ -494,6 +516,11 @@ def _index_risk(m: str, dialect: str | None) -> list[SqlRisk]:
 
 
 def _alter_table_risks(m: str, dialect: str | None) -> list[SqlRisk]:
+    """Risks for each comma-separated action of a masked ALTER TABLE statement.
+
+    Covers dropped columns/constraints, renames, type changes, SET NOT NULL, repartitioning,
+    new foreign/unique/primary keys and NOT NULL columns added without a default.
+    """
     mt = _ALTER_TABLE.match(m)
     if not mt:
         return []
@@ -642,6 +669,7 @@ def _alter_table_risks(m: str, dialect: str | None) -> list[SqlRisk]:
 
 
 def _type_change(table: str, col: str) -> SqlRisk:
+    """MEDIUM schema-change risk for a column type change (may rewrite/lock, may truncate)."""
     return _risk(
         "schema-change",
         Severity.MEDIUM,

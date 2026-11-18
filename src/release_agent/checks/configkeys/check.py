@@ -7,6 +7,8 @@ from ..base import Check, register_check
 
 @register_check
 class ConfigCheck(Check):
+    """Registered `config` check; helm-values, spring and dotenv adapters plug into it."""
+
     name = "config"
     title = "Config keys"
     description = "New config keys missing (or left as placeholders) in a target environment."

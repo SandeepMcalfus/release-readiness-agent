@@ -30,7 +30,8 @@ log = logging.getLogger("release_agent")
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(
+    """Build the argparse parser for the check, change, init, validate and list-checks commands."""
+    p =argparse.ArgumentParser(
         prog="release-agent",
         description="Release Readiness Agent: check releases for deploy risks; roll changes out across repos.",
     )
@@ -113,6 +114,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _split(values: list[str]) -> list[str]:
+    """Flatten repeatable, comma-separated CLI values into a list of non-empty stripped items."""
     out: list[str] = []
     for v in values:
         out.extend(x.strip() for x in v.split(",") if x.strip())
@@ -120,13 +122,18 @@ def _split(values: list[str]) -> list[str]:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
+    """Run the `check` command: diff the repo, run checks and write the report(s).
+
+    Also appends to the GitHub step summary and posts a PR comment when asked.
+    Returns 1 if the gate blocks the release, otherwise 0.
+    """
     from .config import load_config
     from .engine import RunOptions, run_checks
     from .report import render
     from .vcs import open_workspace
 
     repo = Path(args.repo).resolve()
-    workspace = open_workspace(repo, base=args.base, head=args.head, release=args.release,
+    workspace = open_woXrkspace(repo, base=args.base, head=args.head, release=args.release,
                                base_dir=args.base_dir)
     cfg = load_config(args.config, repo_root=workspace.root if not args.config else None)
     opts = RunOptions(
@@ -170,6 +177,10 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 
 def _post_comment(report, workspace, args) -> None:  # noqa: ANN001
+    """Create or update the markdown report as a PR/MR comment on the detected git host.
+
+    Skips with a warning when no PR number is given or found in the CI environment.
+    """
     from .hosts import host_for_remote
     from .report import COMMENT_MARKER, render
 
@@ -187,6 +198,7 @@ def _post_comment(report, workspace, args) -> None:  # noqa: ANN001
 
 
 def _ci_pr_number() -> str | None:
+    """Detect the PR/MR number from CI environment variables or the GitHub event file."""
     env = os.environ
     for key in ("CI_MERGE_REQUEST_IID", "BITBUCKET_PR_ID", "SYSTEM_PULLREQUEST_PULLREQUESTID",
                 "SYSTEM_PULLREQUEST_PULLREQUESTNUMBER", "PR_NUMBER", "CHANGE_ID"):
@@ -208,6 +220,7 @@ def _ci_pr_number() -> str | None:
 
 
 def _ci_remote() -> str | None:
+    """Derive the repository's remote URL from GitHub, GitLab, Bitbucket or Azure CI variables."""
     env = os.environ
     if env.get("GITHUB_REPOSITORY"):
         server = env.get("GITHUB_SERVER_URL", "https://github.com")
@@ -222,6 +235,10 @@ def _ci_remote() -> str | None:
 
 
 def cmd_change(args: argparse.Namespace) -> int:
+    """Run `change plan|apply`: roll a change template out across target repos.
+
+    Prints the run summary as text, markdown or JSON and returns its exit code.
+    """
     from .change import ChangeRunner, ChangeSettings, load_template
 
     if not args.change_command:
@@ -262,6 +279,10 @@ def cmd_change(args: argparse.Namespace) -> int:
 
 
 def cmd_init(args: argparse.Namespace) -> int:
+    """Run `init`: detect the repo's stack and write (or print) a starter release-agent.yaml.
+
+    Refuses to overwrite an existing file without --force and validates what it wrote.
+    """
     from .detect import detect
 
     repo = Path(args.repo).resolve()
@@ -284,6 +305,7 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 
 def cmd_validate(args: argparse.Namespace) -> int:
+    """Run `validate`: load the config (and optional change template) and print a summary."""
     from .config import load_config
 
     cfg = load_config(args.config, repo_root=None if args.config else args.repo)
@@ -300,6 +322,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
 
 def cmd_list_checks(args: argparse.Namespace) -> int:
+    """Run `list-checks`: print every registered check, its adapters and their options."""
     from .checks.base import _MISSING, registry
 
     data = {}
@@ -332,6 +355,7 @@ def cmd_list_checks(args: argparse.Namespace) -> int:
 
 
 def _emit(text: str, path: str | None) -> None:
+    """Write text to path (creating parent directories), or to stdout when path is None."""
     if path:
         p = Path(path)
         if p.parent and not p.parent.exists():
@@ -346,6 +370,10 @@ def _emit(text: str, path: str | None) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI entry point: parse args, set up logging and dispatch to the command handler.
+
+    Returns the process exit code; ReleaseAgentError is printed and mapped to its exit_code.
+    """
     parser = build_parser()
     args = parser.parse_args(argv)
     level = logging.WARNING - 10 * min(args.verbose, 2)
