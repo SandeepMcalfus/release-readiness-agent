@@ -15,7 +15,7 @@ inputs:
     required: false
     default: ""
   command:
-    description: "Sub-command to run: check (default), validate, list-checks, or change"
+    description: "Sub-command to run: check (default), prod-check, validate, list-checks, or change"
     required: false
     default: check
 

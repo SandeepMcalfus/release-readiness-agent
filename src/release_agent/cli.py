@@ -1,6 +1,7 @@
 """Command line interface.
 
     release-agent check   [--base REF] [--head REF | --release TAG] [--env prod] [--format markdown]
+    release-agent prod-check [--base REF] [--head REF]   # deploy repo: check every bumped service
     release-agent change  plan|apply TEMPLATE [--push] [--open-pr]
     release-agent init    [--repo DIR] [--force]
     release-agent validate [--config FILE]
@@ -66,6 +67,32 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--api-url", help="git host API base URL (enterprise / self-hosted)")
     c.add_argument("--details", action="store_true", help="include INFO rows and finding details")
     c.add_argument("--no-color", action="store_true")
+
+    # prod-check -----------------------------------------------------------
+    pc = sub.add_parser("prod-check",
+                        help="PROD DEPLOY: check every service whose commit hash moved in the deploy repo")
+    pc.add_argument("--repo", default=".", help="deploy (prod) repository directory (default: .)")
+    pc.add_argument("--base", help="deploy repo ref holding the previous release (default: merge-base)")
+    pc.add_argument("--head", help="deploy repo ref holding the new release (default: working tree)")
+    pc.add_argument("--bundle-config", help="release-bundle.yaml (default: search in the deploy repo)")
+    pc.add_argument("--service-config", help="fallback release-agent.yaml for service repos that have none")
+    pc.add_argument("--cache-dir", help="where service repos are cloned (default: <repo>/.release-agent/services)")
+    pc.add_argument("--env", action="append", default=[], dest="environments",
+                    help="target environment for the service checks (repeatable)")
+    pc.add_argument("--format", default="text", choices=["text", "markdown", "json"])
+    pc.add_argument("--output", "-o", help="write the report here instead of stdout")
+    pc.add_argument("--write", action="append", default=[], metavar="FORMAT=PATH",
+                    help="additionally write FORMAT to PATH (repeatable)")
+    pc.add_argument("--mode", choices=["warn", "block"], help="override the bundle gating mode")
+    pc.add_argument("--fail-on", choices=["high", "medium", "low", "info"], help="override bundle fail_on")
+    pc.add_argument("--offline", action="store_true", help="never contact secret stores")
+    pc.add_argument("--parallel", type=int, default=4, help="checks to run concurrently per service")
+    pc.add_argument("--post-comment", action="store_true", help="post/update the report on the deploy PR")
+    pc.add_argument("--pr", help="PR/MR number for --post-comment (default: detect from CI env)")
+    pc.add_argument("--host", choices=["github", "gitlab", "bitbucket", "azure"], help="git host override")
+    pc.add_argument("--api-url", help="git host API base URL (enterprise / self-hosted)")
+    pc.add_argument("--details", action="store_true", help="include INFO rows")
+    pc.add_argument("--no-color", action="store_true")
 
     # change ---------------------------------------------------------------
     ch = sub.add_parser("change", help="CHANGE mode: roll one change template out to many repos")
@@ -172,6 +199,63 @@ def cmd_check(args: argparse.Namespace) -> int:
 
     if args.post_comment:
         _post_comment(report, workspace, args)
+
+    return 1 if report.gate.blocked else 0
+
+
+def cmd_prod_check(args: argparse.Namespace) -> int:
+    """Run `prod-check`: find service hash bumps in the deploy repo and check each service old -> new.
+
+    Returns 1 if any service blocks the release, otherwise 0.
+    """
+    from .bundle import run_bundle
+    from .engine import RunOptions
+    from .report.bundle import BUNDLE_COMMENT_MARKER, render_bundle
+
+    opts = RunOptions(
+        environments=_split(args.environments),
+        offline=args.offline,
+        parallel=max(1, args.parallel),
+    )
+    report = run_bundle(
+        Path(args.repo).resolve(), base=args.base, head=args.head,
+        bundle_config=args.bundle_config, fallback_config=args.service_config,
+        cache_dir=args.cache_dir, opts=opts, mode=args.mode,
+        fail_on=Severity.parse(args.fail_on) if args.fail_on else None,
+    )
+    color = (args.format == "text" and not args.output and not args.no_color
+             and sys.stdout.isatty() and not os.environ.get("NO_COLOR"))
+    kw: dict = {"color": color, "verbose": args.details} if args.format == "text" else (
+        {"include_info": args.details} if args.format == "markdown" else {})
+    _emit(render_bundle(report, args.format, **kw), args.output)
+    for spec in args.write:
+        if "=" not in spec:
+            raise ConfigError(f"--write expects FORMAT=PATH, got {spec!r}")
+        fmt, path = spec.split("=", 1)
+        _emit(render_bundle(report, fmt.strip()), path.strip())
+
+    summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_file:
+        try:
+            with open(summary_file, "a", encoding="utf-8") as fh:
+                fh.write(render_bundle(report, "markdown", marker=False))
+        except OSError as exc:
+            log.warning("could not write GitHub step summary: %s", exc)
+
+    if args.post_comment:
+        from .hosts import host_for_remote
+        from .vcs import GitRepo
+
+        remote = GitRepo(Path(args.repo).resolve()).remote_url() or _ci_remote()
+        if not remote:
+            raise ConfigError("--post-comment: cannot determine the git remote (no 'origin' and no CI env)")
+        pr = args.pr or _ci_pr_number()
+        if not pr:
+            log.warning("--post-comment: no PR/MR number given or detected; skipping comment")
+        else:
+            host = host_for_remote(remote, kind=args.host, api_url=args.api_url)
+            url = host.upsert_comment(str(pr), BUNDLE_COMMENT_MARKER, render_bundle(report, "markdown"))
+            log.info("posted bundle comment: %s", url or "(ok)")
 
     return 1 if report.gate.blocked else 0
 
@@ -380,6 +464,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=level, format="%(levelname)s %(name)s: %(message)s", stream=sys.stderr)
     handlers = {
         "check": cmd_check,
+        "prod-check": cmd_prod_check,
         "change": cmd_change,
         "init": cmd_init,
         "validate": cmd_validate,
